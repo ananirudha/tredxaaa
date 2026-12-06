@@ -1,0 +1,27 @@
+Tradexa/
+├── README.md
+├── FOLDER_STRUCTURE.txt
+├── source/
+│   ├── index.html                  # HTML shell
+│   ├── package.json                # Dependencies and scripts
+│   ├── pnpm-lock.yaml
+│   ├── tsconfig.json
+│   ├── vite.config.ts
+│   ├── .mise.toml
+│   ├── .gitignore
+│   ├── public/
+│   │   └── favicon.png
+│   └── src/
+│       ├── App.tsx                 # Application components and JavaScript logic
+│       ├── main.tsx                # React entry point
+│       ├── index.css               # Complete CSS
+│       ├── vite-env.d.ts
+│       └── assets/
+│           └── tradexa-port.png
+└── production-build/
+    ├── index.html                  # Browser-ready HTML
+    ├── robots.txt
+    └── assets/
+        ├── index-*.css             # Browser-ready CSS
+        ├── index-*.js              # Browser-ready JavaScript
+        └── tradexa-port-*.png
