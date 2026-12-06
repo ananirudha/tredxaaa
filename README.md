@@ -23,3 +23,4 @@ Copy `source/.env.example` to `source/.env.local` and set `VITE_GOOGLE_CLIENT_ID
 
 Password recovery is a UI prototype only: it uses the demo code `123456`, does not send email, and does not change a server password. Production password recovery must be implemented by the authentication backend.
 We took help from Claude and Copilot for the frontend coding and Figma AI for the frontend design.
+Also for AI generated video we used Google flow.
