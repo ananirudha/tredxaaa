@@ -1,6 +1,18 @@
 """All ORM models. Import from here so Alembic sees every table."""
 
 from app.models.audit import AuditLog
+from app.models.documents import (
+    Document,
+    DocumentCategory,
+    DocumentRequirementRule,
+    DocumentType,
+    DocumentVersion,
+    ProcessingStatus,
+    RequirementLevel,
+    RequirementSource,
+    ShipmentDocumentRequirement,
+    VerificationStatus,
+)
 from app.models.identity import (
     AuthSession,
     Company,
@@ -29,6 +41,16 @@ from app.models.trade import (
 )
 
 __all__ = [
+    "Document",
+    "DocumentCategory",
+    "DocumentRequirementRule",
+    "DocumentType",
+    "DocumentVersion",
+    "ProcessingStatus",
+    "RequirementLevel",
+    "RequirementSource",
+    "ShipmentDocumentRequirement",
+    "VerificationStatus",
     "TIMELINE_ORDER",
     "ActivityEvent",
     "CompanyCounter",

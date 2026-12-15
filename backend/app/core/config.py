@@ -31,6 +31,18 @@ class Settings(BaseSettings):
     smtp_password: str | None = None
     mail_from: str | None = None
 
+    # Document storage. "local" keeps files on disk (development); "s3" uses any S3-compatible bucket.
+    storage_backend: Literal["local", "s3"] = "local"
+    storage_local_path: str = "./var/storage"
+    storage_endpoint: str | None = None
+    storage_bucket: str | None = None
+    storage_access_key: str | None = None
+    storage_secret_key: str | None = None
+    storage_region: str | None = None
+    download_link_seconds: int = 300
+    max_upload_mb: int = 20
+    max_files_per_upload: int = 10
+
     login_rate_limit: int = 10
     login_rate_window_seconds: int = 900
 

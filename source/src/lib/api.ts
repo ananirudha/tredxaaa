@@ -161,6 +161,47 @@ export const account = {
   },
 };
 
+export type UploadProgress = (fraction: number) => void;
+
+function sendForm<T>(path: string, form: FormData, onProgress?: UploadProgress): Promise<{ status: number; body: T | { error?: { code?: string; message?: string; details?: unknown } } }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE}${path}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("X-Requested-With", "tradexa");
+    if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+    xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress?.(event.loaded / event.total); };
+    xhr.onload = () => {
+      let body;
+      try { body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined; } catch { body = undefined; }
+      resolve({ status: xhr.status, body });
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network_error", "Could not reach the Tradexa server. Check your connection and try again."));
+    xhr.send(form);
+  });
+}
+
+/** Uploads multipart form data with progress, refreshing the access token once if needed. */
+export async function upload<T>(path: string, buildForm: () => FormData, onProgress?: UploadProgress): Promise<T> {
+  let result = await sendForm<T>(path, buildForm(), onProgress);
+  if (result.status === 401 && accessToken) {
+    if (await refreshSession()) result = await sendForm<T>(path, buildForm(), onProgress);
+    else { accessToken = null; onSignedOut?.(); }
+  }
+  if (result.status < 200 || result.status >= 300) {
+    const error = (result.body as { error?: { code?: string; message?: string; details?: unknown } } | undefined)?.error;
+    throw new ApiError(result.status, error?.code ?? "error", error?.message ?? (result.status === 413 ? "The upload is too large." : "Upload failed. Please try again."), error?.details);
+  }
+  return result.body as T;
+}
+
+/** Turns an API-relative link (e.g. /api/v1/files/...) into one the browser can open. */
+export function apiLink(url: string): string {
+  if (/^https?:\/\//.test(url)) return url;
+  if (/^https?:\/\//.test(API_BASE)) return new URL(url, API_BASE).toString();
+  return url;
+}
+
 export function errorMessage(error: unknown, fallback = "Something went wrong. Please try again."): string {
   return error instanceof ApiError || error instanceof Error ? error.message || fallback : fallback;
 }

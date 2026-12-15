@@ -14,8 +14,9 @@ The backend is being built in phases (see the Phase 1 architecture assessment).
 
 - **Phase 2:** accounts, sign-in, sessions, roles, company isolation, audit logging and the operator commands that set up the C&F review partner.
 - **Phase 3:** shipments, their parties, the 6-stage trade timeline, priority shipments, manual status updates and the activity feed. The Shipment Tracking page uses real data.
+- **Phase 4:** the Document Center: private document storage, uploads with type and size checks, versions, downloads through short-lived links, a per-shipment document checklist and the readiness calculation. AI reading and verification of documents arrive in Phases 5 and 6, so documents show as "Uploaded · not checked" until then.
 
-Other pages (Overview statistics, Document Center, Clearance, Messages and so on) still show the **Figma design examples**, not real records, until their phase connects them to the database.
+Other pages (Overview statistics, Clearance, Messages and so on) still show the **Figma design examples**, not real records, until their phase connects them to the database.
 
 ### Trade timeline rules
 
@@ -94,6 +95,16 @@ uv run tradexa invite --company-id <id from above> --email <reviewer email> --ro
 
 If SMTP is not configured, `invite` prints a one-time link to share privately. The reviewer opens it, sets a name and password, and is signed in. Platform administrators are created the same way with `--kind PLATFORM` and `--role PLATFORM_ADMIN`.
 
+### Document Center rules
+
+- Accepted files: PDF, JPG, JPEG and PNG, up to `MAX_UPLOAD_MB` (20 MB by default), up to 10 per upload. The file's first bytes must match its extension; the browser's declared type is ignored.
+- Each upload is a document with versions. A corrected file becomes a new version; older versions stay downloadable. The same file cannot be uploaded twice to one shipment.
+- Removing a document hides it from the workspace. The stored file is kept for the audit trail.
+- Processing status (has the file been read?) and verification status (do its contents check out?) are separate fields.
+- The checklist starts from a **Tradexa default checklist**, stored in `document_requirement_rules` and marked as not a legal determination. Commercial invoice, packing list and bill of lading are required; letter of credit, LCA form, insurance cover note and import permit are conditional; the importer confirms per shipment whether each condition applies, or marks a document not needed with a note.
+- **Readiness** = needed documents that are processed **and** verified ÷ needed documents. Needed = required, plus conditional unless the importer said the condition does not apply. Optional and not-applicable documents are not counted. Readiness stays at 0% until verification exists; the API also returns the upload count separately and the formula itself.
+- The first upload moves the timeline's Documents review stage to in progress. Only verification can complete it.
+
 ## Security notes
 
 - Passwords are hashed with Argon2id. Login, registration, reset and invitation endpoints are rate limited.
@@ -102,6 +113,8 @@ If SMTP is not configured, `invite` prints a one-time link to share privately. T
 - Every query that returns company data filters by the signed-in member's company. Records from another company return 404.
 - Errors use one shape, `{ "error": { "code", "message", "details" } }`, without stack traces or submitted values.
 - The audit log records sign-ins, profile and company changes, invitations and session changes, never passwords or tokens.
+- Documents are never public. Downloads use links that expire after 5 minutes: S3 presigned URLs, or signed tokens served by the API with local storage. Storage keys contain IDs only, not file names. Audit entries record document type, size and file type, never file contents or names.
+- In production use `STORAGE_BACKEND=s3` with a private bucket that blocks public access and has default encryption switched on. Local storage refuses to start in production.
 
 ## Environment variables
 
@@ -114,10 +127,15 @@ See `backend/.env.example` and `source/.env.example`. Never commit real `.env` f
 | `APP_BASE_URL`, `CORS_ORIGINS` | Links in emails, cookie security, allowed frontend origin | Your deployment URL |
 | `GOOGLE_CLIENT_ID` and `VITE_GOOGLE_CLIENT_ID` | Google sign-in | Google Cloud console, OAuth web client |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | Password reset and invitation emails | Your email provider |
+| `STORAGE_BACKEND`, `STORAGE_LOCAL_PATH` | Where document files are kept (`local` for development, `s3` for production) | — |
+| `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_REGION` | S3-compatible storage (AWS S3, Cloudflare R2, MinIO) | Your storage provider's console; leave the endpoint empty for AWS |
+| `MAX_UPLOAD_MB`, `MAX_FILES_PER_UPLOAD`, `DOWNLOAD_LINK_SECONDS` | Upload limits and download link lifetime | Optional |
 
-## Known limitations (Phase 2)
+## Known limitations
 
-- The profile photo is saved in the browser on that device only; it moves to private storage in Phase 4.
+- The profile photo is saved in the browser on that device only; it will move to private storage with the Settings work.
+- Documents are stored and versioned but not read or verified yet (Phases 5 and 6). Human review on the Document Center is shown as "coming soon" (Phase 8); the earlier simulated payment screen was removed because it did not take a real payment.
+- Removed documents keep their stored files; a retention and purge policy is still to be decided.
 - The sign-in email cannot be changed yet (it needs an email-verification step).
 - Rate limiting is per API process. Use a shared store before running several API processes.
 - Settings does not yet show signed-in devices or staff management, although the API supports both (`/api/v1/me/sessions`, `/api/v1/company/members`, `/api/v1/company/invitations`).

@@ -16,6 +16,7 @@ export const icons: Record<string, React.ReactNode> = {
   arrow: <path d="m9 18 6-6-6-6"/>,
   more: <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>,
   upload: <><path d="M12 16V4M7 9l5-5 5 5"/><path d="M20 15v5H4v-5"/></>,
+  download: <><path d="M12 4v12M7 11l5 5 5-5"/><path d="M20 15v5H4v-5"/></>,
   sparkle: <><path d="m12 3 1.4 4.1L17.5 8.5l-4.1 1.4L12 14l-1.4-4.1-4.1-1.4 4.1-1.4L12 3Z"/><path d="m19 15 .7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7L19 15Z"/></>,
   check: <path d="m5 12 4 4L19 6"/>,
   alert: <><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.4 2.5 17a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 3.4a2 2 0 0 0-3.4 0Z"/></>,

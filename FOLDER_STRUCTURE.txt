@@ -13,14 +13,14 @@ Tradexa/
 │   │   ├── db/                   # SQLAlchemy base and session
 │   │   ├── models/               # Database tables
 │   │   ├── schemas/              # Request/response models
-│   │   ├── services/             # Business logic (auth, audit, mail)
+│   │   ├── services/             # Business logic (auth, audit, mail, shipments, documents, storage)
 │   │   └── api/v1/               # HTTP routes
 │   └── tests/
 └── source/
     ├── index.html, vite.config.ts, package.json, pnpm-lock.yaml
     └── src/
         ├── App.tsx               # App shell and session restore
-        ├── lib/api.ts            # API client
+        ├── lib/                  # API client, shipments and documents helpers
         ├── auth/                 # Sign-in, registration, password reset, invitations
         ├── components/           # Header, Sidebar, Icon, shared UI
         ├── pages/                # One file per page

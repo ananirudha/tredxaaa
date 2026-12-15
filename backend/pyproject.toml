@@ -17,6 +17,8 @@ dependencies = [
   "google-auth>=2.30",
   "requests>=2.32",
   "typer>=0.12",
+  "boto3>=1.45.0",
+  "python-multipart>=0.0.34",
 ]
 
 [dependency-groups]
