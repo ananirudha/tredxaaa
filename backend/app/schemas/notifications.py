@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-PageName = Literal["Documents", "Clearance", "Orders", "Requests", "Shipments"]
+PageName = Literal["Documents", "Clearance", "Orders", "Requests", "Shipments", "Messages"]
 
 
 class NotificationOut(BaseModel):

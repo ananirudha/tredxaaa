@@ -34,6 +34,7 @@ from app.models.identity import (
     PasswordResetToken,
     User,
 )
+from app.models.messaging import Conversation, ConversationKind, ConversationRead, Message
 from app.models.notifications import Notification
 from app.models.orders import ImportRequest, ImportRequestStatus, Order, OrderStatus
 from app.models.review import (
@@ -71,6 +72,10 @@ from app.models.verification import (
 )
 
 __all__ = [
+    "Conversation",
+    "ConversationKind",
+    "ConversationRead",
+    "Message",
     "Notification",
     "CLEARANCE_STEP_ORDER",
     "ClearanceCase",

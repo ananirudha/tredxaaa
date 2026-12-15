@@ -9,6 +9,7 @@ from app.api.v1 import (
     dashboard,
     documents,
     me,
+    messaging,
     notifications,
     orders,
     reviews,
@@ -30,6 +31,7 @@ api_router.include_router(reviews.router)
 api_router.include_router(orders.router)
 api_router.include_router(clearance.router)
 api_router.include_router(notifications.router)
+api_router.include_router(messaging.router)
 
 
 @api_router.get("/health", tags=["system"])
