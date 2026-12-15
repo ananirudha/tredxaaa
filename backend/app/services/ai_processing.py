@@ -381,6 +381,9 @@ def run_job(db: Session, job: DocumentProcessingJob) -> None:
         target_id=doc.id,
     )
     db.commit()
+    from app.services import verification
+
+    verification.reverify(db, doc.shipment_id, "document_processed")
 
 
 def process_due_jobs(db: Session, limit: int = 10) -> int:

@@ -143,7 +143,8 @@ def test_upload_is_queued_and_processed_but_not_verified(client, owner, db, fake
 
     after = _doc(client, owner, doc["id"])
     assert after["processing_status"] == "PROCESSED"
-    assert after["verification_status"] == "NOT_VERIFIED"  # reading is not verifying
+    # Reading is not verifying: with nothing to compare against, it waits for other documents.
+    assert after["verification_status"] == "PENDING"
 
     ex = client.get(f"/api/v1/documents/{doc['id']}/extraction", headers=auth(owner)).json()
     assert ex["job"]["status"] == "SUCCEEDED"

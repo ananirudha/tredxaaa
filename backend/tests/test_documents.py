@@ -277,7 +277,7 @@ def test_readiness_follows_the_formula(client, owner):
     # 3 required + 4 conditional not yet confirmed as not applying.
     assert r["needed"] == 7 and r["unconfirmed_conditions"] == 4
     assert r["readiness_percent"] == 0 and r["upload_percent"] == 0 and r["missing"] == 7
-    assert r["verification_available"] is False
+    assert r["verification_available"] is True
 
     _one(client, owner, s["id"])
     r = client.get(url, headers=auth(owner)).json()

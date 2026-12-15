@@ -20,6 +20,7 @@ import {
   type UploadResult,
 } from "../lib/documents";
 import { formatDate, shipmentsApi, type ShipmentSummary } from "../lib/shipments";
+import { isProblem, verificationApi, type Finding, type Verification } from "../lib/verification";
 import type { Page } from "../types";
 
 const CATEGORY_ICONS: Record<string, string> = { VERIFICATION_REPORTS: "shield" };
@@ -124,7 +125,7 @@ function AiSection({ doc, ai, onAiChanged, onChanged }: { doc: TradeDocument; ai
       {extraction.suggested_type && <div className="ai-note"><Icon name="alert" size={15}/><p>This looks like a <strong>{extraction.suggested_type.name}</strong>, not a {doc.document_type_name}. <button className="text-button inline" disabled={busy} onClick={() => { void run(() => documentsApi.update(doc.id, { document_type: extraction.suggested_type!.code })); }}>Change type</button></p></div>}
       {extraction.fields.length > 0 && <div className="extracted"><strong>Read from the document</strong><dl>{extraction.fields.map((f) => <div key={f.key} title={f.quote ?? undefined}><dt>{f.label}</dt><dd>{f.value}{f.page ? <small> · p.{f.page}</small> : null}</dd></div>)}</dl></div>}
       {extraction.notes.length > 0 && <ul className="extracted-notes">{extraction.notes.map((note, i) => <li key={i}>{note}</li>)}</ul>}
-      <p className="extracted-caption">Read by AI on {formatDate(extraction.created_at)}, as written in the document. Not verified: cross-document checks come next.</p>
+      <p className="extracted-caption">Read by AI on {formatDate(extraction.created_at)}, as written in the document. The checks above compare these values with your other documents.</p>
       {consented && <button className="text-button" disabled={busy} onClick={() => { void run(() => aiApi.process(doc.id)); }}>Read again</button>}
     </>;
   } else if (status === "FAILED") {
@@ -143,8 +144,55 @@ function AiSection({ doc, ai, onAiChanged, onChanged }: { doc: TradeDocument; ai
   </div>;
 }
 
-function DocumentPanel({ doc, requirement, types, ai, onAiChanged, onChanged, onRemoved }: {
+function ChecksSection({ doc, findings, onChanged }: { doc: TradeDocument; findings: Finding[]; onChanged: (v: Verification) => void }) {
+  const [noteFor, setNoteFor] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { setNoteFor(null); setNote(""); setError(""); }, [doc.id]);
+  if (doc.processing_status !== "PROCESSED") return null;
+  const problems = findings.filter(isProblem);
+  const passed = findings.filter((f) => !isProblem(f));
+  const accept = async (findingId: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      onChanged(await verificationApi.acknowledge(findingId, note.trim()));
+      setNoteFor(null);
+      setNote("");
+    } catch (ackError) {
+      setError(errorMessage(ackError, "That could not be saved."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!findings.length) return <div className="ai-note"><Icon name="shield" size={15}/><p><strong>Waiting for other documents.</strong> Tradexa checks this document once a related document (such as the packing list, bill of lading or LC) has been read.</p></div>;
+  return <div className="checks">
+    {problems.map((f) => {
+      const [a, b] = f.evidence;
+      return <div className={`check-card ${f.severity === "MISMATCH" ? "bad" : "warn"}`} key={f.id}>
+        <strong>{f.title}</strong>
+        <p>{f.message}</p>
+        {a && b && <div className="compare"><div><span>{a.label}</span><strong>{a.value}</strong><small>{a.page ? `Page ${a.page}` : a.source === "shipment" ? "Entered by your team" : ""}</small></div><span className="not-equal">{f.severity === "MISMATCH" ? "≠" : "?"}</span><div><span>{b.label}</span><strong>{b.value}</strong><small>{b.page ? `Page ${b.page}` : b.source === "shipment" ? "Entered by your team" : ""}</small></div></div>}
+        {f.severity === "MISMATCH"
+          ? <small className="check-hint">Upload a corrected version of whichever document is wrong. The checks run again on their own.</small>
+          : noteFor === f.id
+            ? <form className="remove-confirm" onSubmit={(e) => { e.preventDefault(); void accept(f.id); }}><p>Why is this fine? The note is kept with the shipment.</p><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Same port, local spelling" maxLength={1000} required/><div><button type="button" className="secondary" onClick={() => setNoteFor(null)}>Cancel</button><button className="primary" disabled={busy || !note.trim()}>Accept</button></div></form>
+            : <button className="text-button" onClick={() => { setNoteFor(f.id); setNote(""); }}>This is fine, accept with a note</button>}
+      </div>;
+    })}
+    {passed.length > 0 && <ul className="checks-passed">{passed.map((f) => {
+      const other = f.evidence.find((e) => e.document_id !== doc.id);
+      return <li key={f.id}><Icon name="check" size={12}/><span>{f.field_label}{other ? ` matches ${other.label}` : ""}{f.acknowledged ? " (accepted by your team)" : ""}</span></li>;
+    })}</ul>}
+    {error && <p className="auth-error" role="alert">{error}</p>}
+  </div>;
+}
+
+function DocumentPanel({ doc, requirement, types, ai, findings, onVerification, onAiChanged, onChanged, onRemoved }: {
   doc: TradeDocument;
+  findings: Finding[];
+  onVerification: (v: Verification) => void;
   ai: AiStatus | null;
   onAiChanged: () => void;
   requirement?: Requirement;
@@ -210,6 +258,7 @@ function DocumentPanel({ doc, requirement, types, ai, onAiChanged, onChanged, on
       <div><span>Status</span><Badge tone={tone}>{label}</Badge></div>
       {requirement && <div><span>Checklist</span><strong>{REQUIREMENT_LABELS[requirement.requirement]}</strong></div>}
     </div>
+    <ChecksSection doc={doc} findings={findings} onChanged={onVerification}/>
     <AiSection doc={doc} ai={ai} onAiChanged={onAiChanged} onChanged={onChanged}/>
     <label className="panel-field">Document type<select value={doc.document_type} disabled={busy} onChange={(e) => { const value = e.target.value; void run(async () => { await documentsApi.update(doc.id, { document_type: value }); onChanged(); }, "The type could not be changed."); }}>{types.filter((t) => t.uploadable).map((t) => <option key={t.code} value={t.code}>{t.code === "UNCLASSIFIED" ? "Not sure yet" : t.name}</option>)}</select></label>
     {progress !== null && <div className="upload-progress"><div className="progress"><i style={{ width: `${Math.round(progress * 100)}%` }}/></div><span>{Math.round(progress * 100)}%</span></div>}
@@ -282,6 +331,7 @@ export function Documents({ go }: { go: (page: Page) => void }) {
   const [dragging, setDragging] = useState(false);
   const zoneInput = useRef<HTMLInputElement>(null);
   const [ai, setAi] = useState<AiStatus | null>(null);
+  const [verification, setVerification] = useState<Verification | null>(null);
   const loadAi = useCallback(() => { aiApi.status().then(setAi).catch(() => setAi(null)); }, []);
   useEffect(() => { loadAi(); }, [loadAi]);
 
@@ -299,9 +349,10 @@ export function Documents({ go }: { go: (page: Page) => void }) {
   const load = useCallback(async () => {
     if (!shipmentId) return;
     try {
-      const [page, ready] = await Promise.all([documentsApi.list({ shipment_id: shipmentId }), documentsApi.readiness(shipmentId)]);
+      const [page, ready, checks] = await Promise.all([documentsApi.list({ shipment_id: shipmentId }), documentsApi.readiness(shipmentId), verificationApi.get(shipmentId)]);
       setDocs(page.items);
       setReadiness(ready);
+      setVerification(checks);
     } catch (loadError) {
       setError(errorMessage(loadError, "Documents could not be loaded."));
     }
@@ -350,16 +401,19 @@ export function Documents({ go }: { go: (page: Page) => void }) {
   const categoryName = categories.find((c) => c.code === category)?.name ?? "Documents";
   const needed = readiness?.needed ?? 0;
   const pct = readiness?.readiness_percent ?? 0;
+  const mismatches = verification?.findings.filter((f) => f.severity === "MISMATCH").length ?? 0;
+  const toCheck = verification?.findings.filter((f) => f.severity === "NEEDS_REVIEW" && !f.acknowledged).length ?? 0;
+  const problemText = [mismatches ? ` · ${mismatches} mismatch${mismatches > 1 ? "es" : ""}` : "", toCheck ? ` · ${toCheck} to check` : ""].join("");
 
   return <>
-    <PageTitle eyebrow={shipment.reference} title="Document Center" sub="Upload each shipment's trade documents once. Files are stored privately and versioned; AI checks and human review will build on them." action={<div className="page-actions">
+    <PageTitle eyebrow={shipment.reference} title="Document Center" sub="Upload each shipment's trade documents once. Files are stored privately and versioned, read by AI with your consent, and checked against each other." action={<div className="page-actions">
       <select className="shipment-picker" aria-label="Choose shipment" value={shipmentId} onChange={(e) => setShipmentId(e.target.value)}>{shipments.map((item) => <option key={item.id} value={item.id}>{item.is_priority ? "★ " : ""}{item.reference} · {item.title}</option>)}</select>
       {uploadButton}
     </div>}/>
     {error && <p className="auth-error page-error" role="alert">{error}</p>}
     <div className="doc-progress" title={readiness?.formula}>
       <div><span>Document readiness</span><strong>{readiness ? `${readiness.ready} of ${needed} needed documents verified` : "Calculating..."}</strong></div>
-      <div className="ai-speed"><Icon name="sparkle" size={14}/><span><strong>{readiness ? `${readiness.uploaded} of ${needed} uploaded` : ""}</strong>{readiness?.unconfirmed_conditions ? ` · ${readiness.unconfirmed_conditions} to confirm` : ""}{ai ? (!ai.configured ? " · AI reading not available yet" : ai.consent?.current ? " · AI reading on · cross-checks coming next" : " · AI reading off") : ""}</span></div>
+      <div className="ai-speed"><Icon name="sparkle" size={14}/><span><strong>{readiness ? `${readiness.uploaded} of ${needed} uploaded` : ""}</strong>{readiness?.unconfirmed_conditions ? ` · ${readiness.unconfirmed_conditions} to confirm` : ""}{problemText}{ai ? (!ai.configured ? " · AI reading not available yet" : ai.consent?.current ? "" : " · AI reading off") : ""}</span></div>
       <div className="progress"><i style={{ width: `${pct}%` }}/></div><span>{pct}%</span>
     </div>
     <div className="document-layout">
@@ -393,7 +447,7 @@ export function Documents({ go }: { go: (page: Page) => void }) {
           return <button className={`doc-row ${isSelected ? "selected" : ""}`} onClick={() => setSelected(row.key)} key={row.key}><span className={`file-tile ${tone}`}><Icon name="file"/></span><div><strong>{row.doc.document_type_name}</strong><p>{row.doc.current_version?.original_filename}{row.doc.version_count > 1 ? ` · v${row.doc.current_version?.version_number}` : ""}</p></div><span className={`requirement ${(level ?? "OPTIONAL").replace("_", "-").toLowerCase()}`}>{level ? REQUIREMENT_LABELS[level] : "Additional"}</span><Badge tone={tone}>{label}</Badge><Icon name="arrow" size={15}/></button>;
         })}
       </section>
-      {current?.kind === "document" && <DocumentPanel doc={current.doc} requirement={current.requirement} types={types} ai={ai} onAiChanged={loadAi} onChanged={() => { void load(); }} onRemoved={() => { setSelected(""); void load(); }}/>}
+      {current?.kind === "document" && <DocumentPanel doc={current.doc} requirement={current.requirement} types={types} ai={ai} findings={verification?.findings.filter((f) => f.document_ids.includes(current.doc.id)) ?? []} onVerification={() => { void load(); }} onAiChanged={loadAi} onChanged={() => { void load(); }} onRemoved={() => { setSelected(""); void load(); }}/>}
       {current?.kind === "missing" && <RequirementPanel shipmentId={shipment.id} requirement={current.requirement} onUpload={() => openUpload([], current.requirement.document_type)} onChanged={setReadiness}/>}
       {!current && <aside className="verification-panel"><p className="verify-summary">Select a document to see its details.</p></aside>}
     </div>

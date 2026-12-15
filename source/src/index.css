@@ -176,3 +176,15 @@ button.danger:disabled{opacity:.6}
 .consent-text{font-size:10.5px;color:#3d5563;line-height:1.55;background:#f6fafb;border-radius:6px;padding:12px;margin-bottom:12px}
 .consent-check{display:flex!important;flex-direction:row!important;gap:8px;align-items:flex-start;font-size:10px;color:#17313e;margin-bottom:10px}
 .consent-check input{width:auto;height:auto;margin-top:2px}
+.checks{margin-bottom:12px;display:flex;flex-direction:column;gap:8px}
+.check-card{border-radius:7px;padding:10px;display:flex;flex-direction:column;gap:6px}
+.check-card.bad{background:#fdf0f1}.check-card.warn{background:#fdf6ec}
+.check-card>strong{font:700 11px Manrope;color:#5a2328}.check-card.warn>strong{color:#6b4516}
+.check-card>p{font-size:9px;color:#5e4a4d;line-height:1.45}
+.check-card .compare{background:#fff}
+.check-card .compare strong{overflow-wrap:anywhere}
+.check-hint{font-size:8px;color:#7d6a6c;line-height:1.45}
+.check-card .remove-confirm{background:#fff;margin-top:0}
+.checks-passed{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.checks-passed li{display:flex;gap:6px;align-items:center;font-size:9px;color:#3f7350}
+.checks-passed svg{flex-shrink:0}

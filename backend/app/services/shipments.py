@@ -312,6 +312,10 @@ def update_shipment(
             details={"fields": sorted(changes)},
         )
     db.commit()
+    if {"hs_code", "port_of_discharge"} & set(changes):
+        from app.services import verification
+
+        verification.reverify(db, shipment.id, "shipment_changed", principal.user.id)
     return get_owned(db, principal, shipment.id)
 
 

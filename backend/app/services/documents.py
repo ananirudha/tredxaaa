@@ -506,8 +506,15 @@ async def add_version(
         details={"version": number, "mime": checked.mime_type, "size": len(checked.data)},
     )
     db.commit()
+    _reverify(db, doc.shipment_id, principal)
     db.expire_all()
     return documents_out(db, [get_owned(db, principal, document_id)])[0]
+
+
+def _reverify(db: Session, shipment_id: uuid.UUID, principal: Principal) -> None:
+    from app.services import verification
+
+    verification.reverify(db, shipment_id, "document_changed", principal.user.id)
 
 
 def update_document(
@@ -538,6 +545,8 @@ def update_document(
             details={"fields": sorted(changes)},
         )
     db.commit()
+    if "document_type" in changes:
+        _reverify(db, doc.shipment_id, principal)
     db.expire_all()
     return documents_out(db, [get_owned(db, principal, document_id)])[0]
 
@@ -568,6 +577,7 @@ def delete_document(db: Session, principal: Principal, document_id: uuid.UUID, m
         target_id=doc.id,
     )
     db.commit()
+    _reverify(db, doc.shipment_id, principal)
 
 
 # ---------- downloads ----------
@@ -694,7 +704,10 @@ def _state(docs: list[Document], needed: bool) -> str:
 
 
 def readiness(db: Session, principal: Principal, shipment_id: uuid.UUID) -> ReadinessOut:
-    shipment = shipment_service.get_owned(db, principal, shipment_id)
+    return compute_readiness(db, shipment_service.get_owned(db, principal, shipment_id))
+
+
+def compute_readiness(db: Session, shipment: Shipment) -> ReadinessOut:
     reqs = ensure_requirements(db, shipment)
     db.commit()
     rules = {r.id: r for r in db.scalars(select(DocumentRequirementRule))}
@@ -760,8 +773,7 @@ def readiness(db: Session, principal: Principal, shipment_id: uuid.UUID) -> Read
         needs_attention=counts["attention"],
         unconfirmed_conditions=counts["unconfirmed"],
         not_applicable=counts["na"],
-        # Turns true when AI processing and verification exist (Phases 5-6).
-        verification_available=False,
+        verification_available=True,
         formula=READINESS_FORMULA,
         requirements=out,
     )
@@ -838,4 +850,5 @@ def update_requirement(
         },
     )
     db.commit()
+    _reverify(db, shipment.id, principal)
     return readiness(db, principal, shipment_id)
