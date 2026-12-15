@@ -115,6 +115,15 @@ If SMTP is not configured, `invite` prints a one-time link to share privately. T
 - Reading is not verifying: processing never marks a document verified, never completes Documents review, and readiness does not change until Phase 6.
 - Provider error messages are not stored (only short codes), and extracted values never go to logs or the audit log.
 
+### Cross-document checks
+
+- The checks are code (`backend/app/services/verification_rules.py`), not AI. They compare invoice against packing list (quantity, seller, buyer, LC number), invoice and bill of lading (consignee, ports, LC number), packing list and bill of lading (gross weight, packages, containers), invoice and LC (LC number, currency, amount within LC, beneficiary, applicant, Incoterms, ports), bill of lading and LC (shipped by the latest shipment date), invoice against LCA, proforma invoice and insurance, and the invoice and bill of lading against the shipment record (HS code, port of discharge).
+- Quantities are compared after converting weight units (kg, MT, lb) with a 0.5% tolerance; names ignore company suffixes such as Ltd and Co; ports know common alternate spellings (Chittagong/Chattogram). A check is skipped when either side has no value: a missing value is never counted as a match.
+- Results are **MISMATCH** (both documents are flagged, because the checks cannot tell which one is wrong), **NEEDS_REVIEW** (for example differently spelled ports), or **PASS**. Only "needs a check" results can be accepted, with a note; the acceptance is kept across re-runs. A mismatch needs a corrected document (or, later, human review).
+- A document is **Verified** when it was read and took part in at least one passing check with no open problems. A read document with nothing to compare against shows "waiting to compare".
+- When all needed documents are verified and there are no mismatches, the Documents review stage completes; if documents change later it reopens. C&F clearance is never completed by these checks.
+- Every run is stored with the document versions it compared and the rules version, and checks re-run on their own when a document is read, replaced, removed or retyped, or when the shipment's HS code or port changes.
+
 ## Security notes
 
 - Passwords are hashed with Argon2id. Login, registration, reset and invitation endpoints are rate limited.
@@ -146,7 +155,9 @@ See `backend/.env.example` and `source/.env.example`. Never commit real `.env` f
 ## Known limitations
 
 - The profile photo is saved in the browser on that device only; it will move to private storage with the Settings work.
-- Documents are read by AI (with consent) but not cross-checked yet (Phase 6). AI reading has been tested with a stand-in provider; it has not yet been run against the real Anthropic API from this repository, because no key is configured here. Human review on the Document Center is shown as "coming soon" (Phase 8); the earlier simulated payment screen was removed because it did not take a real payment.
+- AI reading has been tested with a stand-in provider; it has not yet been run against the real Anthropic API from this repository, because no key is configured here.
+- The cross-document rules are a starting point for sea imports into Bangladesh, not a customs or legal determination. They should be reviewed with an experienced C&F agent before relying on them.
+- There is no downloadable verification report yet; results are shown in the Document Center. Human review on the Document Center is shown as "coming soon" (Phase 8); the earlier simulated payment screen was removed because it did not take a real payment.
 - Removed documents keep their stored files; a retention and purge policy is still to be decided.
 - The sign-in email cannot be changed yet (it needs an email-verification step).
 - Rate limiting is per API process. Use a shared store before running several API processes.

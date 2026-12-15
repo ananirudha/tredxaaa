@@ -91,7 +91,8 @@ export function documentBadge(doc: Pick<TradeDocument, "processing_status" | "ve
   switch (doc.verification_status) {
     case "VERIFIED": return ["Verified", "green"];
     case "MISMATCH_DETECTED": return ["Mismatch detected", "red"];
-    case "NEEDS_REVIEW": return ["Needs review", "amber"];
+    case "NEEDS_REVIEW": return ["Needs a check", "amber"];
+    case "PENDING": return ["Read · waiting to compare", "purple"];
     default: break;
   }
   switch (doc.processing_status) {

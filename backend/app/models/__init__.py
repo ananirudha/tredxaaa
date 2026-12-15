@@ -40,8 +40,18 @@ from app.models.trade import (
     ShipmentStatusEvent,
     TimelineStage,
 )
+from app.models.verification import (
+    FindingAcknowledgement,
+    FindingSeverity,
+    VerificationFinding,
+    VerificationRun,
+)
 
 __all__ = [
+    "FindingAcknowledgement",
+    "FindingSeverity",
+    "VerificationFinding",
+    "VerificationRun",
     "AiConsent",
     "DocumentExtraction",
     "DocumentProcessingJob",
