@@ -3,6 +3,8 @@ import tempfile
 
 os.environ.setdefault("APP_ENV", "test")
 os.environ["STORAGE_BACKEND"] = "local"
+# AI processing stays off unless a test switches it on with a fake provider.
+os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["STORAGE_LOCAL_PATH"] = tempfile.mkdtemp(prefix="tradexa-test-storage-")
 os.environ["DATABASE_URL"] = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+psycopg://tradexa:tradexa@localhost:5432/tradexa_test"

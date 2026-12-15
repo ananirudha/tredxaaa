@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Badge, PageTitle } from "../components/ui";
+import { AiConsentModal } from "../components/AiConsent";
+import { aiApi, processingErrorMessage, type AiStatus, type DocumentExtraction } from "../lib/ai";
 import { apiLink, errorMessage } from "../lib/api";
 import {
   ACCEPTED_TYPES,
@@ -85,8 +87,66 @@ function UploadModal({ shipment, types, files: initialFiles, documentType, onClo
   </form></div>;
 }
 
-function DocumentPanel({ doc, requirement, types, onChanged, onRemoved }: {
+function AiSection({ doc, ai, onAiChanged, onChanged }: { doc: TradeDocument; ai: AiStatus | null; onAiChanged: () => void; onChanged: () => void }) {
+  const [data, setData] = useState<DocumentExtraction | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [consenting, setConsenting] = useState(false);
+  const versionId = doc.current_version?.id;
+
+  useEffect(() => {
+    setError("");
+    aiApi.extraction(doc.id).then(setData).catch(() => setData(null));
+  }, [doc.id, versionId, doc.processing_status]);
+
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+      onChanged();
+    } catch (actionError) {
+      setError(errorMessage(actionError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const status = doc.processing_status;
+  const extraction = data?.extraction;
+  const consented = !!ai?.consent?.current;
+  let body: React.ReactNode;
+  if (status === "QUEUED" || status === "PROCESSING") {
+    body = <div className="ai-note"><Icon name="sparkle" size={15}/><p><strong>{status === "QUEUED" ? "Waiting for AI reading..." : "AI is reading this document..."}</strong> This usually takes a minute or two. You can leave this page.</p></div>;
+  } else if (extraction && (status === "PROCESSED" || status === "REQUIRES_REUPLOAD")) {
+    body = <>
+      {status === "REQUIRES_REUPLOAD" && <div className="ai-note warn"><Icon name="alert" size={15}/><p><strong>AI could not read this file clearly.</strong> Upload a sharper scan or the original PDF.</p></div>}
+      {extraction.suggested_type && <div className="ai-note"><Icon name="alert" size={15}/><p>This looks like a <strong>{extraction.suggested_type.name}</strong>, not a {doc.document_type_name}. <button className="text-button inline" disabled={busy} onClick={() => { void run(() => documentsApi.update(doc.id, { document_type: extraction.suggested_type!.code })); }}>Change type</button></p></div>}
+      {extraction.fields.length > 0 && <div className="extracted"><strong>Read from the document</strong><dl>{extraction.fields.map((f) => <div key={f.key} title={f.quote ?? undefined}><dt>{f.label}</dt><dd>{f.value}{f.page ? <small> · p.{f.page}</small> : null}</dd></div>)}</dl></div>}
+      {extraction.notes.length > 0 && <ul className="extracted-notes">{extraction.notes.map((note, i) => <li key={i}>{note}</li>)}</ul>}
+      <p className="extracted-caption">Read by AI on {formatDate(extraction.created_at)}, as written in the document. Not verified: cross-document checks come next.</p>
+      {consented && <button className="text-button" disabled={busy} onClick={() => { void run(() => aiApi.process(doc.id)); }}>Read again</button>}
+    </>;
+  } else if (status === "FAILED") {
+    body = <div className="ai-note warn"><Icon name="alert" size={15}/><p><strong>AI reading failed.</strong> {processingErrorMessage(data?.job?.error_code)} {consented && <button className="text-button inline" disabled={busy} onClick={() => { void run(() => aiApi.process(doc.id)); }}>Try again</button>}</p></div>;
+  } else if (!ai?.configured) {
+    body = <div className="ai-note"><Icon name="sparkle" size={15}/><p><strong>AI reading is not available on this server yet.</strong> This file is stored privately and has not been read or checked.</p></div>;
+  } else if (!consented) {
+    body = <div className="ai-note"><Icon name="sparkle" size={15}/><p><strong>AI reading is off.</strong> {ai.can_manage ? <>Turn it on to have documents read automatically. <button className="text-button inline" onClick={() => setConsenting(true)}>Review and turn on</button></> : "Ask your account owner to turn it on in Profile settings."}</p></div>;
+  } else {
+    body = <div className="ai-note"><Icon name="sparkle" size={15}/><p><strong>Not read yet.</strong> <button className="text-button inline" disabled={busy} onClick={() => { void run(() => aiApi.process(doc.id)); }}>Read with AI</button></p></div>;
+  }
+  return <div className="ai-section">
+    {body}
+    {error && <p className="auth-error" role="alert">{error}</p>}
+    {consenting && ai && <AiConsentModal status={ai} onClose={() => setConsenting(false)} onDone={() => { setConsenting(false); onAiChanged(); void run(() => aiApi.process(doc.id)); }}/>}
+  </div>;
+}
+
+function DocumentPanel({ doc, requirement, types, ai, onAiChanged, onChanged, onRemoved }: {
   doc: TradeDocument;
+  ai: AiStatus | null;
+  onAiChanged: () => void;
   requirement?: Requirement;
   types: DocumentType[];
   onChanged: () => void;
@@ -150,7 +210,7 @@ function DocumentPanel({ doc, requirement, types, onChanged, onRemoved }: {
       <div><span>Status</span><Badge tone={tone}>{label}</Badge></div>
       {requirement && <div><span>Checklist</span><strong>{REQUIREMENT_LABELS[requirement.requirement]}</strong></div>}
     </div>
-    <div className="ai-note"><Icon name="sparkle" size={15}/><p><strong>AI verification is not available yet.</strong> This file is stored privately but has not been read or checked. Checks will run here once document processing is switched on, with your consent.</p></div>
+    <AiSection doc={doc} ai={ai} onAiChanged={onAiChanged} onChanged={onChanged}/>
     <label className="panel-field">Document type<select value={doc.document_type} disabled={busy} onChange={(e) => { const value = e.target.value; void run(async () => { await documentsApi.update(doc.id, { document_type: value }); onChanged(); }, "The type could not be changed."); }}>{types.filter((t) => t.uploadable).map((t) => <option key={t.code} value={t.code}>{t.code === "UNCLASSIFIED" ? "Not sure yet" : t.name}</option>)}</select></label>
     {progress !== null && <div className="upload-progress"><div className="progress"><i style={{ width: `${Math.round(progress * 100)}%` }}/></div><span>{Math.round(progress * 100)}%</span></div>}
     {error && <p className="auth-error" role="alert">{error}</p>}
@@ -221,6 +281,9 @@ export function Documents({ go }: { go: (page: Page) => void }) {
   const [uploading, setUploading] = useState<{ files: File[]; type: string } | null>(null);
   const [dragging, setDragging] = useState(false);
   const zoneInput = useRef<HTMLInputElement>(null);
+  const [ai, setAi] = useState<AiStatus | null>(null);
+  const loadAi = useCallback(() => { aiApi.status().then(setAi).catch(() => setAi(null)); }, []);
+  useEffect(() => { loadAi(); }, [loadAi]);
 
   useEffect(() => {
     Promise.all([shipmentsApi.list(), documentsApi.types()])
@@ -244,6 +307,13 @@ export function Documents({ go }: { go: (page: Page) => void }) {
     }
   }, [shipmentId]);
   useEffect(() => { setSelected(""); void load(); }, [load]);
+  // While AI is reading something, refresh every few seconds so results appear on their own.
+  const working = docs.some((doc) => doc.processing_status === "QUEUED" || doc.processing_status === "PROCESSING");
+  useEffect(() => {
+    if (!working) return;
+    const timer = window.setInterval(() => { void load(); }, 4000);
+    return () => window.clearInterval(timer);
+  }, [working, load]);
 
   const shipment = shipments?.find((item) => item.id === shipmentId);
   const requirementByType = useMemo(() => new Map(readiness?.requirements.map((r) => [r.document_type, r]) ?? []), [readiness]);
@@ -289,7 +359,7 @@ export function Documents({ go }: { go: (page: Page) => void }) {
     {error && <p className="auth-error page-error" role="alert">{error}</p>}
     <div className="doc-progress" title={readiness?.formula}>
       <div><span>Document readiness</span><strong>{readiness ? `${readiness.ready} of ${needed} needed documents verified` : "Calculating..."}</strong></div>
-      <div className="ai-speed"><Icon name="sparkle" size={14}/><span><strong>{readiness ? `${readiness.uploaded} of ${needed} uploaded` : ""}</strong>{readiness?.unconfirmed_conditions ? ` · ${readiness.unconfirmed_conditions} to confirm` : ""}{readiness && !readiness.verification_available ? " · AI checks not available yet" : ""}</span></div>
+      <div className="ai-speed"><Icon name="sparkle" size={14}/><span><strong>{readiness ? `${readiness.uploaded} of ${needed} uploaded` : ""}</strong>{readiness?.unconfirmed_conditions ? ` · ${readiness.unconfirmed_conditions} to confirm` : ""}{ai ? (!ai.configured ? " · AI reading not available yet" : ai.consent?.current ? " · AI reading on · cross-checks coming next" : " · AI reading off") : ""}</span></div>
       <div className="progress"><i style={{ width: `${pct}%` }}/></div><span>{pct}%</span>
     </div>
     <div className="document-layout">
@@ -323,7 +393,7 @@ export function Documents({ go }: { go: (page: Page) => void }) {
           return <button className={`doc-row ${isSelected ? "selected" : ""}`} onClick={() => setSelected(row.key)} key={row.key}><span className={`file-tile ${tone}`}><Icon name="file"/></span><div><strong>{row.doc.document_type_name}</strong><p>{row.doc.current_version?.original_filename}{row.doc.version_count > 1 ? ` · v${row.doc.current_version?.version_number}` : ""}</p></div><span className={`requirement ${(level ?? "OPTIONAL").replace("_", "-").toLowerCase()}`}>{level ? REQUIREMENT_LABELS[level] : "Additional"}</span><Badge tone={tone}>{label}</Badge><Icon name="arrow" size={15}/></button>;
         })}
       </section>
-      {current?.kind === "document" && <DocumentPanel doc={current.doc} requirement={current.requirement} types={types} onChanged={() => { void load(); }} onRemoved={() => { setSelected(""); void load(); }}/>}
+      {current?.kind === "document" && <DocumentPanel doc={current.doc} requirement={current.requirement} types={types} ai={ai} onAiChanged={loadAi} onChanged={() => { void load(); }} onRemoved={() => { setSelected(""); void load(); }}/>}
       {current?.kind === "missing" && <RequirementPanel shipmentId={shipment.id} requirement={current.requirement} onUpload={() => openUpload([], current.requirement.document_type)} onChanged={setReadiness}/>}
       {!current && <aside className="verification-panel"><p className="verify-summary">Select a document to see its details.</p></aside>}
     </div>

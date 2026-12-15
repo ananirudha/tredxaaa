@@ -75,3 +75,29 @@ def invite(
 
 if __name__ == "__main__":
     cli()
+
+
+@cli.command("worker")
+def worker(
+    once: bool = typer.Option(False, help="Process what is due now, then exit."),
+    interval: float = typer.Option(3.0, help="Seconds to wait when the queue is empty."),
+) -> None:
+    """Run the AI document processing worker. Safe to run several at once."""
+    import logging
+    import time
+
+    from app.services import ai_processing
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if not get_settings().ai_configured:
+        typer.echo("ANTHROPIC_API_KEY is not set: queued documents will be cancelled, not sent.")
+    with SessionLocal() as db:
+        ai_processing.recover_stuck_jobs(db)
+    while True:
+        with SessionLocal() as db:
+            done = ai_processing.process_due_jobs(db)
+        if once:
+            typer.echo(f"Processed {done} job(s).")
+            return
+        if done == 0:
+            time.sleep(interval)

@@ -97,9 +97,9 @@ export function documentBadge(doc: Pick<TradeDocument, "processing_status" | "ve
   switch (doc.processing_status) {
     case "FAILED": return ["Processing failed", "red"];
     case "REQUIRES_REUPLOAD": return ["Re-upload needed", "red"];
-    case "QUEUED":
-    case "PROCESSING": return ["Processing", "blue"];
-    case "PROCESSED": return ["Processed · not verified", "slate"];
+    case "QUEUED": return ["Waiting for AI", "blue"];
+    case "PROCESSING": return ["AI reading", "blue"];
+    case "PROCESSED": return ["Read by AI · not verified", "purple"];
     default: return ["Uploaded · not checked", "slate"];
   }
 }

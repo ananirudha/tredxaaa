@@ -19,6 +19,7 @@ dependencies = [
   "typer>=0.12",
   "boto3>=1.45.0",
   "python-multipart>=0.0.34",
+  "anthropic>=2.21.0",
 ]
 
 [dependency-groups]

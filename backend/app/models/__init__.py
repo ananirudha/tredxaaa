@@ -1,5 +1,6 @@
 """All ORM models. Import from here so Alembic sees every table."""
 
+from app.models.ai import AiConsent, DocumentExtraction, DocumentProcessingJob, JobStatus, Readability
 from app.models.audit import AuditLog
 from app.models.documents import (
     Document,
@@ -41,6 +42,11 @@ from app.models.trade import (
 )
 
 __all__ = [
+    "AiConsent",
+    "DocumentExtraction",
+    "DocumentProcessingJob",
+    "JobStatus",
+    "Readability",
     "Document",
     "DocumentCategory",
     "DocumentRequirementRule",

@@ -48,7 +48,7 @@ from app.schemas.documents import (
     UpdateRequirementRequest,
     UploadResult,
 )
-from app.services import activity, audit
+from app.services import activity, ai_processing, audit
 from app.services import shipments as shipment_service
 from app.services.storage import get_storage
 
@@ -425,7 +425,8 @@ async def upload_documents(
         )
         db.add(doc)
         db.flush()
-        _new_version(db, principal, doc, checked, 1, None, None)
+        version = _new_version(db, principal, doc, checked, 1, None, None)
+        ai_processing.queue_if_allowed(db, principal, doc, version.id)
         activity.record(
             db,
             company_id=principal.company_id,
@@ -482,7 +483,8 @@ async def add_version(
     number = max((v.version_number for v in doc.versions), default=0) + 1
     if previous is not None:
         previous.superseded_at = now()
-    _new_version(db, principal, doc, checked, number, previous, (note or "").strip()[:1000] or None)
+    version = _new_version(db, principal, doc, checked, number, previous, (note or "").strip()[:1000] or None)
+    ai_processing.queue_if_allowed(db, principal, doc, version.id)
     activity.record(
         db,
         company_id=principal.company_id,
