@@ -18,7 +18,7 @@ export type DashboardSummary = {
     active_imports: { count: number; added_this_month: number };
     in_transit: { count: number; arriving_soon: number; arriving_soon_days: number };
     document_health: { percent: number | null; ready: number; needed: number; needs_attention: number; missing: number };
-    open_requests: { available: boolean; count: number | null };
+    open_requests: { available: boolean; count: number | null; drafts: number; active_orders: number };
   };
   priority: {
     shipment: Shipment;

@@ -9,6 +9,8 @@ import { Compliance } from "./pages/Compliance";
 import { Documents } from "./pages/Documents";
 import { Marketplace } from "./pages/Marketplace";
 import { Messages } from "./pages/Messages";
+import { ImporterOrders } from "./pages/ImporterOrders";
+import { ImportRequests } from "./pages/ImportRequests";
 import { Orders } from "./pages/Orders";
 import { Overview } from "./pages/Overview";
 import { photoStorageKey, ProfileSettings } from "./pages/ProfileSettings";
@@ -95,7 +97,8 @@ export default function App() {
       {page === "Clearance" && <Clearance/>}
       {page === "Messages" && <Messages/>}
       {page === "Compliance" && <Compliance/>}
-      {page === "Orders" && <Orders role={role}/>}
+      {page === "Orders" && (role === "Importer" ? <ImporterOrders go={navigate}/> : <Orders role={role}/>)}
+      {page === "Requests" && <ImportRequests go={navigate}/>}
       {page === "Settings" && <ProfileSettings me={me} photo={photo} onSaved={setMe} onPhotoChange={setPhoto}/>}
     </main></div>
   </div>;

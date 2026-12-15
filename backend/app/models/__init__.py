@@ -25,6 +25,7 @@ from app.models.identity import (
     PasswordResetToken,
     User,
 )
+from app.models.orders import ImportRequest, ImportRequestStatus, Order, OrderStatus
 from app.models.review import (
     ReviewAccessGrant,
     ReviewDecision,
@@ -60,6 +61,10 @@ from app.models.verification import (
 )
 
 __all__ = [
+    "ImportRequest",
+    "ImportRequestStatus",
+    "Order",
+    "OrderStatus",
     "ReviewAccessGrant",
     "ReviewDecision",
     "ReviewItem",

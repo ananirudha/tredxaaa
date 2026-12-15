@@ -1,7 +1,7 @@
 """Numbers and to-do items for the importer's Overview page.
 
 Everything here is computed from the company's own records on each request. Nothing is cached or
-estimated, and a stat that has no source yet (import requests) is reported as unavailable rather than 0.
+estimated, and a stat with no source is reported as unavailable rather than 0.
 """
 
 import uuid
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.deps import Principal
-from app.models import Document, FindingSeverity, ReviewRequest, Shipment, ShipmentStatus
+from app.models import Document, FindingSeverity, Order, ReviewRequest, Shipment, ShipmentStatus
 from app.models.documents import ProcessingStatus
 from app.schemas.dashboard import (
     ActiveImportsStat,
@@ -27,6 +27,7 @@ from app.schemas.dashboard import (
     PriorityShipment,
 )
 from app.services import documents as document_service
+from app.services import orders as order_service
 from app.services import reviews as review_service
 from app.services import shipments as shipment_service
 from app.services import verification as verification_service
@@ -111,6 +112,12 @@ def summary(db: Session, principal: Principal) -> DashboardSummary:
         ).all()
     )
 
+    request_counts = order_service.count_requests(db, principal.company_id)
+    active_orders = db.scalar(
+        select(func.count())
+        .select_from(Order)
+        .where(Order.company_id == principal.company_id, Order.status.in_(order_service.ACTIVE_ORDER))
+    )
     pending_reviews: dict[uuid.UUID, ReviewRequest] = {
         r.shipment_id: r for r in review_service.open_payment_pending(db, principal.company_id)
     }
@@ -247,7 +254,12 @@ def summary(db: Session, principal: Principal) -> DashboardSummary:
                 needs_attention=attention_docs,
                 missing=missing_docs,
             ),
-            open_requests=OpenRequestsStat(available=False, count=None),
+            open_requests=OpenRequestsStat(
+                available=True,
+                count=request_counts.get("OPEN", 0),
+                drafts=request_counts.get("DRAFT", 0),
+                active_orders=active_orders or 0,
+            ),
         ),
         priority=priority,
         attention=items[:ATTENTION_LIMIT],

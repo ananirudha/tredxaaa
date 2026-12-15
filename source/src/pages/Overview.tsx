@@ -3,6 +3,7 @@ import { Icon } from "../components/Icon";
 import { Badge, PageTitle } from "../components/ui";
 import { activityLook, dashboardApi, greeting, timeAgo, type ActivityEvent, type DashboardSummary } from "../lib/dashboard";
 import { ReviewQueue } from "./ReviewQueue";
+import { RequestModal } from "../components/TradeForms";
 import { STAGE_LABELS, STATUS_LABELS, STATUS_TONES, type Milestone } from "../lib/shipments";
 import type { Page, Role } from "../types";
 
@@ -32,10 +33,11 @@ export function Overview({ role, userName, go, openDocuments }: { role: Role; us
   return <>
     <PageTitle title={`${greeting()}, ${firstName}`} sub={importer ? "Here’s what’s happening with your international trade operations." : `Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={role === "C&F Agent" ? undefined : <button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{importer ? "New import request" : role === "Exporter" ? "Add product" : "Invite user"}</button>}/>
     {importer ? <ImporterOverview go={go} openDocuments={openDocuments}/> : role === "C&F Agent" ? <ReviewQueue/> : <SampleOverview role={role}/>}
-    {showRequest && <div className="modal-backdrop" onClick={() => setShowRequest(false)}><div className="modal" role="dialog" aria-labelledby="new-request-title" onClick={(e) => e.stopPropagation()}>
-      <div className="modal-top"><div><span className="kicker">COMING SOON</span><h2 id="new-request-title">{importer ? "Import requests" : "Not available yet"}</h2></div><button onClick={() => setShowRequest(false)} aria-label="Close">×</button></div>
-      <p className="modal-note">{importer ? "Posting an import request and matching with exporters is part of a later update. You can already create a shipment and upload its documents for checking." : "This workspace is not built yet."}</p>
-      <div className="modal-actions"><button className="secondary" onClick={() => setShowRequest(false)}>Close</button>{importer && <button className="primary" onClick={() => { setShowRequest(false); go("Shipments"); }}>Create a shipment</button>}</div>
+    {showRequest && importer && <RequestModal onClose={() => setShowRequest(false)} onSaved={() => { setShowRequest(false); go("Requests"); }}/>}
+    {showRequest && !importer && <div className="modal-backdrop" onClick={() => setShowRequest(false)}><div className="modal" role="dialog" aria-labelledby="new-request-title" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-top"><div><span className="kicker">COMING SOON</span><h2 id="new-request-title">Not available yet</h2></div><button onClick={() => setShowRequest(false)} aria-label="Close">×</button></div>
+      <p className="modal-note">This workspace is not built yet.</p>
+      <div className="modal-actions"><button className="secondary" onClick={() => setShowRequest(false)}>Close</button></div>
     </div></div>}
   </>;
 }
@@ -64,7 +66,7 @@ function ImporterOverview({ go, openDocuments }: { go: (p: Page) => void; openDo
     ["Active imports", String(s.active_imports.count), s.active_imports.added_this_month ? `${s.active_imports.added_this_month} added this month` : "None added this month", "box"],
     ["In transit", String(s.in_transit.count), s.in_transit.arriving_soon ? `${s.in_transit.arriving_soon} arriving in ${s.in_transit.arriving_soon_days} days` : "None arriving this week", "truck"],
     ["Document health", health.percent === null ? "—" : `${health.percent}%`, health.percent === null ? "No documents needed yet" : health.needs_attention ? `${plural(health.needs_attention, "document")} need attention` : `${health.ready} of ${health.needed} ready`, "file"],
-    ["Open requests", s.open_requests.available ? String(s.open_requests.count ?? 0) : "—", s.open_requests.available ? "" : "Import requests coming soon", "search"],
+    ["Open requests", s.open_requests.available ? String(s.open_requests.count ?? 0) : "—", [s.open_requests.drafts ? `${s.open_requests.drafts} draft${s.open_requests.drafts === 1 ? "" : "s"}` : "", s.open_requests.active_orders ? `${s.open_requests.active_orders} active order${s.open_requests.active_orders === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") || "No drafts or active orders", "search"],
   ] : [["Active imports", "…", "Loading", "box"], ["In transit", "…", "Loading", "truck"], ["Document health", "…", "Loading", "file"], ["Open requests", "…", "Loading", "search"]];
 
   const priority = data?.priority;

@@ -21,7 +21,7 @@ def test_new_company_sees_empty_dashboard_not_sample_numbers(client):
     assert d["stats"]["active_imports"] == {"count": 0, "added_this_month": 0}
     assert d["stats"]["in_transit"]["count"] == 0 and d["stats"]["in_transit"]["arriving_soon"] == 0
     assert d["stats"]["document_health"]["percent"] is None
-    assert d["stats"]["open_requests"] == {"available": False, "count": None}
+    assert d["stats"]["open_requests"] == {"available": True, "count": 0, "drafts": 0, "active_orders": 0}
     assert d["priority"] is None
     assert d["attention"] == [] and d["attention_total"] == 0
 

@@ -3,7 +3,7 @@ import type { Page, Role } from "./types";
 export const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]> = {
   Importer: [
     { label: "Overview", page: "Overview", icon: "grid" }, { label: "Find Exporters", page: "Marketplace", icon: "search" },
-    { label: "Import Requests", page: "Orders", icon: "file" }, { label: "Orders", page: "Orders", icon: "box" },
+    { label: "Import Requests", page: "Requests", icon: "file" }, { label: "Orders", page: "Orders", icon: "box" },
     { label: "Document Center", page: "Documents", icon: "file" }, { label: "Find C&F Agents", page: "Agents", icon: "users" },
     { label: "Clearance Management", page: "Clearance", icon: "shield" },
     { label: "Shipment Tracking", page: "Shipments", icon: "truck" }, { label: "Messages", page: "Messages", icon: "chat" },
