@@ -19,14 +19,15 @@ The backend is being built in phases (see the Phase 1 architecture assessment).
 - **Phase 6:** cross-document checks. Rule-based checks compare the documents of a shipment with each other and with the shipment record, show each mismatch with both values and pages, and drive readiness and the Documents review stage.
 - **Phase 7:** the importer Overview runs on real data: active imports, shipments in transit and arriving within 7 days, document health across active shipments, the priority shipment's timeline with its open document problem, recent activity, and a "Needs your attention" list built from mismatches, unreadable files, values to check and missing documents (`GET /api/v1/dashboard/summary`).
 - **Phase 8:** paid human review. An importer can ask the configured C&F review partner to check one document (with the documents it disagrees with) or the shipment's full set, after agreeing to share them. The request waits as "payment pending" until a platform administrator records the payment (no payment gateway yet). The reviewer then sees only the pinned document versions, for a limited number of days, gives a verdict per document and per check result, and completes the review. A difference the reviewer accepts clears that mismatch; nothing here completes C&F clearance.
+- **Phase 9:** import requests and orders. The importer writes import requests (draft, open, closed or cancelled), creates orders from them or on their own, confirms an order with the exporter's details and can create the shipment from it. A shipment created from an order starts with Request created, Exporter matched and Order confirmed completed; Documents review and C&F clearance are untouched. Exporters can't see requests yet (the Exporter workspace is a later phase), so the exporter on an order is typed in by the importer. Marketplace and Find Exporters still show samples.
 
-The Overview for the importer workspace uses real data. "Open requests" shows a dash until import requests are built (Phase 9). Other pages (Clearance, Messages and so on) and the Overview of the not-yet-built Exporter, C&F and Administrator workspaces still show the **Figma design examples**, labelled as samples, until their phase connects them to the database.
+The Overview for the importer workspace uses real data. "Open requests" counts the company's open import requests, with drafts and active orders underneath. Import Requests and Orders use real data for the importer. Other pages (Clearance, Messages and so on) and the Overview of the not-yet-built Exporter, C&F and Administrator workspaces still show the **Figma design examples**, labelled as samples, until their phase connects them to the database.
 
 ### Trade timeline rules
 
 | Stage | Who updates it |
 | --- | --- |
-| Request created, Exporter matched, Order confirmed | The importer, until import requests and orders are on Tradexa (Phase 9) |
+| Request created, Exporter matched, Order confirmed | Set when a shipment is created from a confirmed order (Phase 9); otherwise the importer updates them |
 | Documents review | Document verification only (Phases 4 to 6) |
 | C&F clearance | The C&F clearance workflow only. Passing AI checks never completes it |
 | Shipment delivery | Completed when the importer records the shipment as delivered |

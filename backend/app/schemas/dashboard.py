@@ -30,8 +30,10 @@ class DocumentHealthStat(BaseModel):
 
 
 class OpenRequestsStat(BaseModel):
-    available: bool = Field(description="False until import requests are built.")
-    count: int | None
+    available: bool
+    count: int | None = Field(description="Import requests that are open (looking for an exporter).")
+    drafts: int = 0
+    active_orders: int = Field(default=0, description="Orders in draft or confirmed.")
 
 
 class DashboardStats(BaseModel):

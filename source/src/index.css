@@ -224,3 +224,14 @@ button.danger:disabled{opacity:.6}
 .review-finish{display:grid;gap:10px;margin-top:6px}.review-finish textarea{width:100%}
 .verdict input,.review-finish textarea{width:100%;border:1px solid var(--border);border-radius:7px;padding:8px 10px;font:inherit;font-size:11px;background:#fff;color:#173248}
 .review-finish label{display:grid;gap:6px;font-size:10px;color:#5c7282}
+/* Import requests and orders */
+.trade-table button.tr{width:100%;text-align:left;background:none;border-left:0;border-right:0;border-top:0;cursor:pointer;color:inherit;font:inherit;font-size:9px}
+.trade-table button.tr:hover,.tr-group.open>button.tr{background:#f6fafb}
+.row-detail{padding:4px 15px 14px;border-bottom:1px solid #eaf0f2;background:#fbfdfd}
+.row-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.row-actions button{display:inline-flex;align-items:center;gap:4px}
+.row-detail .remove-confirm label{display:grid;gap:4px;font-size:10px}
+.table-tools select{font-size:10px;border:1px solid var(--border);border-radius:6px;padding:0 8px;background:#fff}
+.table-empty{padding:14px 15px}
+.wide-modal{width:min(560px,100%);max-height:calc(100vh - 40px);overflow:auto}
+.wide-modal textarea{width:100%}
