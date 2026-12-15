@@ -2,6 +2,15 @@
 
 from app.models.ai import AiConsent, DocumentExtraction, DocumentProcessingJob, JobStatus, Readability
 from app.models.audit import AuditLog
+from app.models.clearance import (
+    CLEARANCE_STEP_ORDER,
+    ClearanceCase,
+    ClearanceStatus,
+    ClearanceStep,
+    ClearanceStepEvent,
+    ClearanceStepKey,
+    ClearanceStepStatus,
+)
 from app.models.documents import (
     Document,
     DocumentCategory,
@@ -61,6 +70,13 @@ from app.models.verification import (
 )
 
 __all__ = [
+    "CLEARANCE_STEP_ORDER",
+    "ClearanceCase",
+    "ClearanceStatus",
+    "ClearanceStep",
+    "ClearanceStepEvent",
+    "ClearanceStepKey",
+    "ClearanceStepStatus",
     "ImportRequest",
     "ImportRequestStatus",
     "Order",

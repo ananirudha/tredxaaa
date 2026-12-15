@@ -9,6 +9,7 @@ import { Compliance } from "./pages/Compliance";
 import { Documents } from "./pages/Documents";
 import { Marketplace } from "./pages/Marketplace";
 import { Messages } from "./pages/Messages";
+import { ImporterClearance } from "./pages/ImporterClearance";
 import { ImporterOrders } from "./pages/ImporterOrders";
 import { ImportRequests } from "./pages/ImportRequests";
 import { Orders } from "./pages/Orders";
@@ -42,6 +43,7 @@ export default function App() {
   const [docShipment, setDocShipment] = useState<string | undefined>();
   const navigate = useCallback((next: Page) => { setDocShipment(undefined); setPage(next); }, []);
   const openDocuments = useCallback((shipmentId: string) => { setDocShipment(shipmentId); setPage("Documents"); }, []);
+  const openClearance = useCallback((shipmentId: string) => { setDocShipment(shipmentId); setPage("Clearance"); }, []);
 
   const signedIn = useCallback((user: Me) => {
     setMe(user);
@@ -89,12 +91,12 @@ export default function App() {
     <Sidebar role={role} page={page} setPage={navigate} open={menu} close={() => setMenu(false)}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
     <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onOpenSettings={() => setPage("Settings")} onSignOut={() => { void signOut(); }}/><main>
-      {page === "Overview" && <Overview role={role} userName={userName} go={navigate} openDocuments={openDocuments}/>}
+      {page === "Overview" && <Overview role={role} userName={userName} go={navigate} openDocuments={openDocuments} openClearance={openClearance}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
       {page === "Documents" && <Documents key={docShipment || "default"} go={navigate} initialShipmentId={docShipment}/>}
       {page === "Shipments" && <Shipments/>}
-      {page === "Clearance" && <Clearance/>}
+      {page === "Clearance" && (role === "Importer" ? <ImporterClearance key={docShipment || "default"} go={navigate} initialShipmentId={docShipment}/> : <Clearance/>)}
       {page === "Messages" && <Messages/>}
       {page === "Compliance" && <Compliance/>}
       {page === "Orders" && (role === "Importer" ? <ImporterOrders go={navigate}/> : <Orders role={role}/>)}

@@ -3,13 +3,13 @@ import type { Page as ListPage, Shipment } from "./shipments";
 
 export type AttentionItem = {
   level: "HIGH" | "DUE_SOON" | "UPDATE";
-  kind: "mismatch" | "unreadable" | "needs_review" | "missing_documents" | "unconfirmed_conditions" | "review_payment";
+  kind: "mismatch" | "unreadable" | "needs_review" | "missing_documents" | "unconfirmed_conditions" | "review_payment" | "clearance_blocked";
   title: string;
   detail: string;
   shipment_id: string;
   shipment_reference: string;
   estimated_arrival: string | null;
-  page: "Documents" | "Shipments";
+  page: "Documents" | "Shipments" | "Clearance";
 };
 
 export type DashboardSummary = {
