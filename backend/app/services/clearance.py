@@ -71,7 +71,7 @@ def today() -> date:
     return datetime.now(ZoneInfo(get_settings().business_timezone)).date()
 
 
-def _record(db, principal, meta, action, case: ClearanceCase, description, details=None):
+def _record(db, principal, meta, action, case: ClearanceCase, description, details=None, notify=None):
     audit.record(
         db,
         f"clearance.{action}",
@@ -92,6 +92,7 @@ def _record(db, principal, meta, action, case: ClearanceCase, description, detai
         target_type="clearance",
         target_id=case.id,
         details=details,
+        notify=notify,
     )
 
 
@@ -536,6 +537,8 @@ def update_step(
             ClearanceStepStatus.PENDING: "reopened",
         }[target]
         description = f"{STEP_LABELS[key]} {word} for {shipment.reference}{extra}"
+        if target == ClearanceStepStatus.BLOCKED:
+            description += f": {note}"
     _record(
         db,
         principal,
@@ -544,6 +547,11 @@ def update_step(
         case,
         description,
         details={"step": key.value, "from": previous.value, "to": target.value},
+        notify=("HIGH", "Customs clearance blocked")
+        if target == ClearanceStepStatus.BLOCKED
+        else ("UPDATE", "Customs release recorded")
+        if case.status == ClearanceStatus.RELEASED
+        else None,
     )
     db.commit()
     return get_case(db, principal, case.id)

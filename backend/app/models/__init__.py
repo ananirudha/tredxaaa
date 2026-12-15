@@ -34,6 +34,7 @@ from app.models.identity import (
     PasswordResetToken,
     User,
 )
+from app.models.notifications import Notification
 from app.models.orders import ImportRequest, ImportRequestStatus, Order, OrderStatus
 from app.models.review import (
     ReviewAccessGrant,
@@ -70,6 +71,7 @@ from app.models.verification import (
 )
 
 __all__ = [
+    "Notification",
     "CLEARANCE_STEP_ORDER",
     "ClearanceCase",
     "ClearanceStatus",

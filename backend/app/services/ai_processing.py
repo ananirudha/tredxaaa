@@ -379,6 +379,7 @@ def run_job(db: Session, job: DocumentProcessingJob) -> None:
         shipment_id=doc.shipment_id,
         target_type="document",
         target_id=doc.id,
+        notify=("HIGH", "Document could not be read") if unreadable else None,
     )
     db.commit()
     from app.services import verification

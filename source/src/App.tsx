@@ -3,6 +3,7 @@ import { AuthPage } from "./auth/AuthPage";
 import { Header } from "./components/Header";
 import { Sidebar } from "./components/Sidebar";
 import { auth, refreshSession, setSignedOutHandler, type Me } from "./lib/api";
+import { notificationsApi } from "./lib/notifications";
 import { Agents } from "./pages/Agents";
 import { Clearance } from "./pages/Clearance";
 import { Compliance } from "./pages/Compliance";
@@ -12,6 +13,7 @@ import { Messages } from "./pages/Messages";
 import { ImporterClearance } from "./pages/ImporterClearance";
 import { ImporterOrders } from "./pages/ImporterOrders";
 import { ImportRequests } from "./pages/ImportRequests";
+import { Notifications } from "./pages/Notifications";
 import { Orders } from "./pages/Orders";
 import { Overview } from "./pages/Overview";
 import { photoStorageKey, ProfileSettings } from "./pages/ProfileSettings";
@@ -44,6 +46,15 @@ export default function App() {
   const navigate = useCallback((next: Page) => { setDocShipment(undefined); setPage(next); }, []);
   const openDocuments = useCallback((shipmentId: string) => { setDocShipment(shipmentId); setPage("Documents"); }, []);
   const openClearance = useCallback((shipmentId: string) => { setDocShipment(shipmentId); setPage("Clearance"); }, []);
+  // Opens a page, focused on a shipment where that page supports it (notifications and search).
+  const openFor = useCallback((target: Page, shipmentId: string | null) => {
+    setDocShipment(shipmentId && ["Documents", "Clearance", "Shipments"].includes(target) ? shipmentId : undefined);
+    setPage(target);
+  }, []);
+  const [unread, setUnread] = useState<number | null>(null);
+  const refreshUnread = useCallback(() => {
+    notificationsApi.unread().then((r) => setUnread(r.unread)).catch(() => undefined);
+  }, []);
 
   const signedIn = useCallback((user: Me) => {
     setMe(user);
@@ -82,25 +93,34 @@ export default function App() {
     }
   };
 
+  const importerSignedIn = me?.role_label === "Importer";
+  useEffect(() => {
+    if (!importerSignedIn) { setUnread(null); return; }
+    refreshUnread();
+    const timer = window.setInterval(refreshUnread, 60000);
+    return () => window.clearInterval(timer);
+  }, [importerSignedIn, page, refreshUnread]);
+
   if (restoring) return <div className="app-loading" role="status">Loading your workspace...</div>;
   if (!me) return <AuthPage onSignedIn={signedIn}/>;
 
   const role = me.role_label;
   const userName = displayName(me);
   return <div className="app-shell">
-    <Sidebar role={role} page={page} setPage={navigate} open={menu} close={() => setMenu(false)}/>
+    <Sidebar role={role} page={page} setPage={navigate} open={menu} close={() => setMenu(false)} unread={unread}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
-    <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onOpenSettings={() => setPage("Settings")} onSignOut={() => { void signOut(); }}/><main>
+    <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onOpenSettings={() => setPage("Settings")} onSignOut={() => { void signOut(); }} unread={unread} onOpenNotifications={() => navigate("Notifications")} onOpenResult={(r) => openFor(r.page, r.shipment_id)}/><main>
       {page === "Overview" && <Overview role={role} userName={userName} go={navigate} openDocuments={openDocuments} openClearance={openClearance}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
       {page === "Documents" && <Documents key={docShipment || "default"} go={navigate} initialShipmentId={docShipment}/>}
-      {page === "Shipments" && <Shipments/>}
+      {page === "Shipments" && <Shipments key={docShipment || "default"} initialShipmentId={docShipment}/>}
       {page === "Clearance" && (role === "Importer" ? <ImporterClearance key={docShipment || "default"} go={navigate} initialShipmentId={docShipment}/> : <Clearance/>)}
       {page === "Messages" && <Messages/>}
       {page === "Compliance" && <Compliance/>}
       {page === "Orders" && (role === "Importer" ? <ImporterOrders go={navigate}/> : <Orders role={role}/>)}
       {page === "Requests" && <ImportRequests go={navigate}/>}
+      {page === "Notifications" && <Notifications open={(n) => openFor(n.page, n.shipment_id)} onChanged={refreshUnread}/>}
       {page === "Settings" && <ProfileSettings me={me} photo={photo} onSaved={setMe} onPhotoChange={setPhoto}/>}
     </main></div>
   </div>;

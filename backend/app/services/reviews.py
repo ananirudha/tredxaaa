@@ -729,6 +729,7 @@ def _claim(db: Session, principal: Principal, req: ReviewRequest) -> None:
             shipment_id=req.shipment_id,
             target_type="review_request",
             target_id=req.id,
+            notify=("UPDATE", "Human review started"),
         )
 
 
@@ -913,6 +914,7 @@ def complete(
         target_type="review_request",
         target_id=req.id,
         details={"outcome": body.outcome.value},
+        notify=("UPDATE", "Human review completed"),
     )
     db.commit()
     if accepted:

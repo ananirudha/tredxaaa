@@ -114,9 +114,9 @@ function StageModal({ shipment, milestone, onClose, onSaved }: { shipment: Shipm
   </form></div>;
 }
 
-export function Shipments() {
+export function Shipments({ initialShipmentId }: { initialShipmentId?: string } = {}) {
   const [list, setList] = useState<ShipmentSummary[] | null>(null);
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [selectedId, setSelectedId] = useState<string>(initialShipmentId ?? "");
   const [shipment, setShipment] = useState<Shipment | null>(null);
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
