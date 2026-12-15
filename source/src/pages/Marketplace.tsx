@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
+import { PartnerDirectory } from "../components/Partners";
 import { Badge, PageTitle } from "../components/ui";
 import type { Page, Role } from "../types";
 
@@ -12,7 +13,11 @@ const exporters = [
 export function Marketplace({ role, go }: { role: Role; go: (p: Page) => void }) {
   const [saved, setSaved] = useState<number[]>([]);
   return <>
-    <PageTitle eyebrow="AI MATCHING MARKETPLACE" title={role === "Exporter" ? "Discover qualified importers" : role === "C&F Agent" ? "Client directory" : role === "Administrator" ? "Business directory" : "Find the right export partner"} sub="AI-ranked recommendations based on your trade request, product needs, and delivery preferences." action={<button className="primary"><Icon name="plus" size={17}/>Create trade request</button>}/>
+    <PageTitle eyebrow="AI MATCHING MARKETPLACE" title={role === "Exporter" ? "Discover qualified importers" : role === "C&F Agent" ? "Client directory" : role === "Administrator" ? "Business directory" : "Find the right export partner"} sub="AI-ranked recommendations based on your trade request, product needs, and delivery preferences." action={role === "Importer" ? <button className="primary" onClick={() => go("Requests")}><Icon name="plus" size={17}/>Create import request</button> : <button className="primary"><Icon name="plus" size={17}/>Create trade request</button>}/>
+    {role === "Importer" && <>
+      <PartnerDirectory kind="EXPORTER" go={go}/>
+      <p className="sample-note">Sample marketplace listings. AI matching with exporters on Tradexa opens when the Exporter workspace is built.</p>
+    </>}
     <div className="market-search"><div><Icon name="search"/><input defaultValue="Raw cotton" placeholder="Search product, HS code, or business"/><span>HS 5201.00</span></div><button>All countries⌄</button><button>Certifications⌄</button><button>More filters</button><button className="primary">Search</button></div>
     <div className="result-head"><div><h2>Recommended partners</h2><p>21 businesses match your request · Ranked by AI compatibility</p></div><select><option>Best match</option><option>Delivery time</option></select></div>
     <div className="exporter-list">{exporters.map((x, i) => <article className="exporter-card" key={x.name}>

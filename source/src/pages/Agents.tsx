@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
+import { PartnerDirectory } from "../components/Partners";
 import { Badge, PageTitle } from "../components/ui";
-import type { Page } from "../types";
+import type { Page, Role } from "../types";
 
 const agents = [
   { initials: "EC", name: "Eastern C&F Associates", location: "Chattogram Port", rating: "4.8", reviews: 126, price: "৳25,000–৳45,000", basis: "per standard consignment", specialties: ["Textiles", "Machinery", "Sea freight"], response: "Usually responds in 35 min", review: "Clear communication and careful document review throughout our last clearance." },
@@ -9,10 +10,14 @@ const agents = [
   { initials: "GL", name: "Greenline Logistics & C&F", location: "Dhaka ICD & Airport", rating: "4.5", reviews: 61, price: "৳15,000–৳32,000", basis: "per air or ICD shipment", specialties: ["Air freight", "Electronics", "Express clearance"], response: "Usually responds in 2 hours", review: "Responsive service and transparent updates during an urgent air shipment." },
 ];
 
-export function Agents({ go }: { go: (p: Page) => void }) {
+export function Agents({ role, go }: { role: Role; go: (p: Page) => void }) {
   const [shortlisted, setShortlisted] = useState<number[]>([]);
   return <>
-    <PageTitle eyebrow="C&F AGENT MARKETPLACE" title="Find a clearing & forwarding agent" sub="Compare service areas, client feedback, and indicative working price ranges before requesting a proposal." action={<button className="primary"><Icon name="file" size={16}/>Post clearance request</button>}/>
+    <PageTitle eyebrow="C&F AGENT MARKETPLACE" title="Find a clearing & forwarding agent" sub="Compare service areas, client feedback, and indicative working price ranges before requesting a proposal." action={role === "Importer" ? <button className="primary" onClick={() => go("Clearance")}><Icon name="file" size={16}/>Start a clearance</button> : <button className="primary"><Icon name="file" size={16}/>Post clearance request</button>}/>
+    {role === "Importer" && <>
+      <PartnerDirectory kind="CNF_AGENT" go={go}/>
+      <p className="sample-note">Sample marketplace listings. Licensed C&F agents can be compared here once they join Tradexa.</p>
+    </>}
     <div className="agent-search"><div><Icon name="search"/><input placeholder="Search agent, port, or specialization"/></div><button>Chattogram Port⌄</button><button>All specializations⌄</button><button>Price range⌄</button><button className="primary">Find agents</button></div>
     <div className="agent-market-head"><div><h2>Recommended C&F agents</h2><p>12 agents match your port, shipment type, and service needs.</p></div><div className="verified-note"><Icon name="shield" size={16}/><span>License status is shown separately from client ratings.</span></div></div>
     <div className="agent-market-list">

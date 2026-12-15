@@ -37,6 +37,7 @@ from app.models.identity import (
 from app.models.messaging import Conversation, ConversationKind, ConversationRead, Message
 from app.models.notifications import Notification
 from app.models.orders import ImportRequest, ImportRequestStatus, Order, OrderStatus
+from app.models.partners import PartnerKind, TradePartner
 from app.models.review import (
     ReviewAccessGrant,
     ReviewDecision,
@@ -72,6 +73,8 @@ from app.models.verification import (
 )
 
 __all__ = [
+    "PartnerKind",
+    "TradePartner",
     "Conversation",
     "ConversationKind",
     "ConversationRead",

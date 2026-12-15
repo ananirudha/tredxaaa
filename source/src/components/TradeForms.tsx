@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { errorMessage } from "../lib/api";
+import { SavedPartnerSelect } from "./Partners";
 import { clean, CURRENCIES, ordersApi, requestsApi, UNITS, type ImportRequest, type Order, type OrderForm, type RequestForm } from "../lib/orders";
 
 export const PORTS = ["Chattogram Port, Bangladesh", "Mongla Port, Bangladesh", "Dhaka ICD, Bangladesh", "Payra Port, Bangladesh"];
@@ -85,6 +86,7 @@ export function OrderModal({ existing, fromRequest, onClose, onSaved }: { existi
   return <div className="modal-backdrop" onClick={onClose}><form className="modal wide-modal" role="dialog" aria-labelledby="order-title" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
     <div className="modal-top"><div><span className="kicker">{existing ? existing.reference : fromRequest ? `FROM ${fromRequest.reference}` : "NEW ORDER"}</span><h2 id="order-title">{existing ? "Edit order" : "Draft an order"}</h2></div><button type="button" onClick={onClose} aria-label="Close">×</button></div>
     <label>Product<input value={form.title ?? ""} onChange={(e) => set("title", e.target.value)} maxLength={200} required/></label>
+    <SavedPartnerSelect kind="EXPORTER" onPick={(p) => setForm((f) => ({ ...f, exporter_name: p.name, ...(p.country ? { exporter_country: p.country } : {}), ...(p.email ? { exporter_contact_email: p.email } : {}) }))}/>
     <div className="form-row"><label>Exporter name<input value={form.exporter_name ?? ""} onChange={(e) => set("exporter_name", e.target.value)} placeholder="As on the proforma invoice" maxLength={200}/></label><label>Exporter country<input value={form.exporter_country ?? ""} onChange={(e) => set("exporter_country", e.target.value)} placeholder="Two letters" maxLength={2}/></label></div>
     <div className="form-row"><label>Exporter email<input type="email" value={form.exporter_contact_email ?? ""} onChange={(e) => set("exporter_contact_email", e.target.value)} placeholder="Optional"/></label><label>Proforma invoice no.<input value={form.proforma_number ?? ""} onChange={(e) => set("proforma_number", e.target.value)} maxLength={80}/></label></div>
     <div className="form-row"><label>Quantity<input type="number" min="0" step="any" value={form.quantity ?? ""} onChange={(e) => set("quantity", e.target.value)}/></label><label>Unit<select value={form.quantity_unit ?? ""} onChange={(e) => set("quantity_unit", e.target.value)}>{UNITS.map((u) => <option key={u} value={u}>{u || "Not set"}</option>)}</select></label></div>

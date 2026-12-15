@@ -130,8 +130,8 @@ export default function App() {
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
     <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onOpenSettings={() => setPage("Settings")} onSignOut={() => { void signOut(); }} unread={unread} onOpenNotifications={() => navigate("Notifications")} onOpenMessages={() => navigate("Messages")} unreadMessages={unreadMessages} onOpenResult={(r) => openFor(r.page, r.shipment_id)}/><main>
       {page === "Overview" && <Overview role={role} userName={userName} go={navigate} openDocuments={openDocuments} openClearance={openClearance}/>}
-      {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
-      {page === "Agents" && <Agents go={setPage}/>}
+      {page === "Marketplace" && <Marketplace role={role} go={navigate}/>}
+      {page === "Agents" && <Agents role={role} go={navigate}/>}
       {page === "Documents" && <Documents key={docShipment || "default"} go={navigate} initialShipmentId={docShipment}/>}
       {page === "Shipments" && <Shipments key={docShipment || "default"} initialShipmentId={docShipment}/>}
       {page === "Clearance" && (role === "Importer" ? <ImporterClearance key={docShipment || "default"} go={navigate} initialShipmentId={docShipment}/> : <Clearance/>)}

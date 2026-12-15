@@ -1,3 +1,5 @@
+import { SavedPartnerSelect } from "../components/Partners";
+import type { Partner } from "../lib/partners";
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Badge, PageTitle } from "../components/ui";
@@ -109,7 +111,17 @@ export function ImporterClearance({ go, initialShipmentId }: { go: (p: Page) => 
 type AgentForm = { agent_name?: string; agent_contact_name?: string; agent_email?: string; agent_phone?: string; agent_license_number?: string; customs_station?: string; notes?: string };
 
 function AgentFields({ form, set }: { form: AgentForm; set: (key: keyof AgentForm, value: string) => void }) {
+  const pick = (p: Partner) => {
+    set("agent_name", p.name);
+    if (p.contact_name) set("agent_contact_name", p.contact_name);
+    if (p.email) set("agent_email", p.email);
+    if (p.phone) set("agent_phone", p.phone);
+    if (p.license_number) set("agent_license_number", p.license_number);
+    const station = p.customs_stations?.split(",")[0]?.trim();
+    if (station) set("customs_station", station);
+  };
   return <>
+    <SavedPartnerSelect kind="CNF_AGENT" onPick={pick}/>
     <label>C&F agent<input value={form.agent_name ?? ""} onChange={(e) => set("agent_name", e.target.value)} placeholder="Your agent's business name" maxLength={200} required/></label>
     <div className="form-row"><label>Contact person<input value={form.agent_contact_name ?? ""} onChange={(e) => set("agent_contact_name", e.target.value)} maxLength={200}/></label><label>Licence number<input value={form.agent_license_number ?? ""} onChange={(e) => set("agent_license_number", e.target.value)} maxLength={80}/></label></div>
     <div className="form-row"><label>Email<input type="email" value={form.agent_email ?? ""} onChange={(e) => set("agent_email", e.target.value)}/></label><label>Phone<input value={form.agent_phone ?? ""} onChange={(e) => set("agent_phone", e.target.value)} maxLength={40}/></label></div>
