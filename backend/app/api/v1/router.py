@@ -1,11 +1,13 @@
 from fastapi import APIRouter
 
-from app.api.v1 import auth, company, me
+from app.api.v1 import activity, auth, company, me, shipments
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth.router)
 api_router.include_router(me.router)
 api_router.include_router(company.router)
+api_router.include_router(shipments.router)
+api_router.include_router(activity.router)
 
 
 @api_router.get("/health", tags=["system"])

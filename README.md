@@ -10,9 +10,23 @@ Tradexa is an AI-assisted trade documentation and import management platform, st
 
 ## Status
 
-The backend is being built in phases (see the Phase 1 architecture assessment). **Phase 2 is in place:** accounts, sign-in, sessions, roles, company isolation, audit logging and the operator commands that set up the C&F review partner.
+The backend is being built in phases (see the Phase 1 architecture assessment).
 
-Every other page (Overview statistics, Document Center, Shipments, Clearance, Messages and so on) still shows the **Figma design examples**, not real records. Those numbers and names are placeholders until their phase connects them to the database.
+- **Phase 2:** accounts, sign-in, sessions, roles, company isolation, audit logging and the operator commands that set up the C&F review partner.
+- **Phase 3:** shipments, their parties, the 6-stage trade timeline, priority shipments, manual status updates and the activity feed. The Shipment Tracking page uses real data.
+
+Other pages (Overview statistics, Document Center, Clearance, Messages and so on) still show the **Figma design examples**, not real records, until their phase connects them to the database.
+
+### Trade timeline rules
+
+| Stage | Who updates it |
+| --- | --- |
+| Request created, Exporter matched, Order confirmed | The importer, until import requests and orders are on Tradexa (Phase 9) |
+| Documents review | Document verification only (Phases 4 to 6) |
+| C&F clearance | The C&F clearance workflow only. Passing AI checks never completes it |
+| Shipment delivery | Completed when the importer records the shipment as delivered |
+
+Every change is stored as an event with who, when and an optional note. Marking a stage blocked or not applicable, or reopening a completed stage, needs a note. Shipment statuses move forward only (planned, booked, in transit, arrived, delivered) or to cancelled; customs clearance status cannot be set by hand.
 
 ## Run locally
 
