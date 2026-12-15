@@ -445,6 +445,16 @@ def create_invitation(
     )
     if existing_member:
         raise AppError(409, "already_member", "This person is already a member of the company.")
+    # Keep one working link per person: a new invitation replaces any pending one.
+    for old in db.scalars(
+        select(Invitation).where(
+            Invitation.company_id == company.id,
+            func.lower(Invitation.email) == normalize_email(email),
+            Invitation.accepted_at.is_(None),
+            Invitation.revoked_at.is_(None),
+        )
+    ):
+        old.revoked_at = now()
     token = new_opaque_token()
     invitation = Invitation(
         company_id=company.id,

@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -32,9 +33,21 @@ class CreateInvitationRequest(_Strict):
     role: MemberRole = MemberRole.IMPORTER_STAFF
 
 
+class UpdateMemberRequest(_Strict):
+    role: MemberRole
+
+
 class InvitationOut(BaseModel):
     id: uuid.UUID
     email: str
     role: MemberRole
     expires_at: datetime
     accepted_at: datetime | None
+    status: Literal["PENDING", "ACCEPTED", "EXPIRED"] = "PENDING"
+    invited_by_name: str | None = None
+    created_at: datetime | None = None
+    email_sent: bool | None = Field(
+        default=None,
+        description="Only on create and resend: whether the invitation email went out. False when email "
+        "is not configured on this server; the operator can then create a link with `tradexa invite`.",
+    )

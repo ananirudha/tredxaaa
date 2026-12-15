@@ -1,5 +1,6 @@
 import { AiSettingsPanel } from "../components/AiConsent";
 import { useState } from "react";
+import { TeamPanel } from "../components/TeamPanel";
 import { PageTitle, PasswordField } from "../components/ui";
 import { account, errorMessage, type Me } from "../lib/api";
 
@@ -132,6 +133,7 @@ export function ProfileSettings({ me, photo, onSaved, onPhotoChange }: {
       {passwordSaved && <p className="profile-saved" role="status">{passwordSaved}</p>}
       <div className="profile-settings-actions"><button className="primary" type="submit" disabled={changingPassword}>{changingPassword ? "Changing..." : "Change password"}</button></div>
     </form>
+    {me.permissions.includes("members:read") && <TeamPanel me={me}/>}
     <AiSettingsPanel/>
   </>;
 }
