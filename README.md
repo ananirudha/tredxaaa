@@ -18,6 +18,7 @@ The backend is being built in phases (see the Phase 1 architecture assessment).
 - **Phase 5:** AI document reading. With the account owner's consent and a configured API key, each upload is queued, a worker sends it to Claude (Anthropic) and stores the details it reads (document number, parties, amounts, quantities, ports and so on, with the page each came from). Results are shown as "Read by AI · not verified"; verification across documents is Phase 6.
 - **Phase 6:** cross-document checks. Rule-based checks compare the documents of a shipment with each other and with the shipment record, show each mismatch with both values and pages, and drive readiness and the Documents review stage.
 - **Phase 7:** the importer Overview runs on real data: active imports, shipments in transit and arriving within 7 days, document health across active shipments, the priority shipment's timeline with its open document problem, recent activity, and a "Needs your attention" list built from mismatches, unreadable files, values to check and missing documents (`GET /api/v1/dashboard/summary`).
+- **Phase 8:** paid human review. An importer can ask the configured C&F review partner to check one document (with the documents it disagrees with) or the shipment's full set, after agreeing to share them. The request waits as "payment pending" until a platform administrator records the payment (no payment gateway yet). The reviewer then sees only the pinned document versions, for a limited number of days, gives a verdict per document and per check result, and completes the review. A difference the reviewer accepts clears that mismatch; nothing here completes C&F clearance.
 
 The Overview for the importer workspace uses real data. "Open requests" shows a dash until import requests are built (Phase 9). Other pages (Clearance, Messages and so on) and the Overview of the not-yet-built Exporter, C&F and Administrator workspaces still show the **Figma design examples**, labelled as samples, until their phase connects them to the database.
 
@@ -98,6 +99,24 @@ uv run tradexa invite --company-id <id from above> --email <reviewer email> --ro
 
 If SMTP is not configured, `invite` prints a one-time link to share privately. The reviewer opens it, sets a name and password, and is signed in. Platform administrators are created the same way with `--kind PLATFORM` and `--role PLATFORM_ADMIN`.
 
+### Setting up human review
+
+The review partner, prices and payment instructions are settings, not code. After creating the CNF company and inviting at least one reviewer (above):
+
+```bash
+uv run tradexa review-settings --partner-company-id <CNF company id> \
+  --price-per-document <amount> --price-full-set <amount> \
+  --payment-instructions "<how importers pay you>" --turnaround-note "<optional>"
+uv run tradexa review-settings              # show the current settings and whether importers can order
+uv run tradexa list-reviews --status PAYMENT_PENDING
+uv run tradexa confirm-review-payment --request-id <id> --payment-reference "<receipt or transaction id>"
+uv run tradexa cancel-review --request-id <id> --reason "<why>"
+```
+
+Amounts are in major units (taka). Use `--no-per-document` or `--no-full-set` to stop offering an option. Until a partner with an active reviewer and at least one price is configured, importers see "Human review is not set up yet". Platform administrators can also record payments through `POST /api/v1/admin/reviews/{id}/confirm-payment`.
+
+Access rules: nobody at the partner sees a request before payment. After payment, the partner's reviewers see the request, the shipment's basic details (reference, title, HS code, ports, Incoterms), the pinned document versions with the details AI read from them, and the check results that compare only those versions. Nothing else from the importer is visible. Access ends when the review is completed or cancelled, or after the configured number of days (default 7). Every document link a reviewer opens is written to the audit log, and emails to reviewers never contain document content.
+
 ### Document Center rules
 
 - Accepted files: PDF, JPG, JPEG and PNG, up to `MAX_UPLOAD_MB` (20 MB by default), up to 10 per upload. The file's first bytes must match its extension; the browser's declared type is ignored.
@@ -160,7 +179,9 @@ See `backend/.env.example` and `source/.env.example`. Never commit real `.env` f
 - The profile photo is saved in the browser on that device only; it will move to private storage with the Settings work.
 - AI reading has been tested with a stand-in provider; it has not yet been run against the real Anthropic API from this repository, because no key is configured here.
 - The cross-document rules are a starting point for sea imports into Bangladesh, not a customs or legal determination. They should be reviewed with an experienced C&F agent before relying on them.
-- There is no downloadable verification report yet; results are shown in the Document Center. Human review on the Document Center is shown as "coming soon" (Phase 8); the earlier simulated payment screen was removed because it did not take a real payment.
+- There is no downloadable verification report yet; results are shown in the Document Center.
+- Human review has no payment gateway: requests wait as "payment pending" until an administrator records the payment with the CLI or the admin API. There is no administrator screen yet. A paid review can only be cancelled by an administrator; refunds are handled outside Tradexa.
+- Review references (REV-…) are numbered per importer company, so a reviewer can see the same reference from two importers; the importer's company name is shown next to it.
 - The Overview summary is computed on each request from up to 200 active shipments. That is fine for one importer today; a company with far more would need a precomputed summary.
 - Removed documents keep their stored files; a retention and purge policy is still to be decided.
 - The sign-in email cannot be changed yet (it needs an email-verification step).

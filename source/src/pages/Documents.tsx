@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Badge, PageTitle } from "../components/ui";
 import { AiConsentModal } from "../components/AiConsent";
+import { ReviewBanner, ReviewModal } from "../components/HumanReview";
 import { aiApi, processingErrorMessage, type AiStatus, type DocumentExtraction } from "../lib/ai";
 import { apiLink, errorMessage } from "../lib/api";
 import {
@@ -21,6 +22,7 @@ import {
 } from "../lib/documents";
 import { formatDate, shipmentsApi, type ShipmentSummary } from "../lib/shipments";
 import { isProblem, verificationApi, type Finding, type Verification } from "../lib/verification";
+import { formatMoney, isOpen, reviewsApi, type Review, type ReviewOffer } from "../lib/reviews";
 import type { Page } from "../types";
 
 const CATEGORY_ICONS: Record<string, string> = { VERIFICATION_REPORTS: "shield" };
@@ -175,7 +177,7 @@ function ChecksSection({ doc, findings, onChanged }: { doc: TradeDocument; findi
         <p>{f.message}</p>
         {a && b && <div className="compare"><div><span>{a.label}</span><strong>{a.value}</strong><small>{a.page ? `Page ${a.page}` : a.source === "shipment" ? "Entered by your team" : ""}</small></div><span className="not-equal">{f.severity === "MISMATCH" ? "≠" : "?"}</span><div><span>{b.label}</span><strong>{b.value}</strong><small>{b.page ? `Page ${b.page}` : b.source === "shipment" ? "Entered by your team" : ""}</small></div></div>}
         {f.severity === "MISMATCH"
-          ? <small className="check-hint">Upload a corrected version of whichever document is wrong. The checks run again on their own.</small>
+          ? <small className="check-hint">Upload a corrected version of whichever document is wrong; the checks run again on their own. If you believe both are right, ask for a human review below.</small>
           : noteFor === f.id
             ? <form className="remove-confirm" onSubmit={(e) => { e.preventDefault(); void accept(f.id); }}><p>Why is this fine? The note is kept with the shipment.</p><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Same port, local spelling" maxLength={1000} required/><div><button type="button" className="secondary" onClick={() => setNoteFor(null)}>Cancel</button><button className="primary" disabled={busy || !note.trim()}>Accept</button></div></form>
             : <button className="text-button" onClick={() => { setNoteFor(f.id); setNote(""); }}>This is fine, accept with a note</button>}
@@ -183,14 +185,17 @@ function ChecksSection({ doc, findings, onChanged }: { doc: TradeDocument; findi
     })}
     {passed.length > 0 && <ul className="checks-passed">{passed.map((f) => {
       const other = f.evidence.find((e) => e.document_id !== doc.id);
-      return <li key={f.id}><Icon name="check" size={12}/><span>{f.field_label}{other ? ` matches ${other.label}` : ""}{f.acknowledged ? " (accepted by your team)" : ""}</span></li>;
+      return <li key={f.id}><Icon name="check" size={12}/><span>{f.accepted_in_review ? `${f.field_label}: difference with ${other?.label ?? "the other document"} accepted in review ${f.accepted_in_review}` : `${f.field_label}${other ? ` matches ${other.label}` : ""}${f.acknowledged ? " (accepted by your team)" : ""}`}</span></li>;
     })}</ul>}
     {error && <p className="auth-error" role="alert">{error}</p>}
   </div>;
 }
 
-function DocumentPanel({ doc, requirement, types, ai, findings, onVerification, onAiChanged, onChanged, onRemoved }: {
+type ReviewButton = { label: string; note: string; disabled: boolean; onClick: () => void };
+
+function DocumentPanel({ doc, requirement, types, ai, findings, review, onVerification, onAiChanged, onChanged, onRemoved }: {
   doc: TradeDocument;
+  review: ReviewButton;
   findings: Finding[];
   onVerification: (v: Verification) => void;
   ai: AiStatus | null;
@@ -266,7 +271,7 @@ function DocumentPanel({ doc, requirement, types, ai, findings, onVerification, 
     <input ref={fileInput} type="file" accept={ACCEPTED_TYPES} hidden onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void replace(file); }}/>
     {version && <button className="primary full" disabled={busy} onClick={() => { void download(version.id); }}><Icon name="download" size={15}/>Download</button>}
     <button className="secondary full panel-button" disabled={busy} onClick={() => fileInput.current?.click()}><Icon name="upload" size={15}/>Upload corrected version</button>
-    <button className="secondary full human-review-button" disabled title="Human review will be available in a later update"><span><Icon name="users" size={15}/>Request human review</span><strong>Coming soon</strong></button>
+    <button className="secondary full human-review-button" disabled={review.disabled} onClick={review.onClick}><span><Icon name="users" size={15}/>{review.label}</span><strong>{review.note}</strong></button>
     {versions.length > 1 && <div className="version-list"><strong>Version history</strong>{versions.map((v) => <button key={v.id} disabled={busy} onClick={() => { void download(v.id); }}><span>v{v.version_number} · {v.original_filename}</span><small>{formatDate(v.uploaded_at)}{v.superseded_at ? "" : " · current"}</small></button>)}</div>}
     {confirmRemove
       ? <div className="remove-confirm"><p>Remove this document from the shipment? Its history stays in the audit log.</p><div><button className="secondary" onClick={() => setConfirmRemove(false)}>Keep</button><button className="danger" disabled={busy} onClick={() => { void run(async () => { await documentsApi.remove(doc.id); onRemoved(); }, "The document could not be removed."); }}>Remove</button></div></div>
@@ -332,6 +337,10 @@ export function Documents({ go, initialShipmentId }: { go: (page: Page) => void;
   const zoneInput = useRef<HTMLInputElement>(null);
   const [ai, setAi] = useState<AiStatus | null>(null);
   const [verification, setVerification] = useState<Verification | null>(null);
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [offer, setOffer] = useState<ReviewOffer | null>(null);
+  const [ordering, setOrdering] = useState<{ id: string; name: string; related: { id: string; name: string }[] } | null | false>(false);
+  useEffect(() => { reviewsApi.offer().then(setOffer).catch(() => setOffer(null)); }, []);
   const loadAi = useCallback(() => { aiApi.status().then(setAi).catch(() => setAi(null)); }, []);
   useEffect(() => { loadAi(); }, [loadAi]);
 
@@ -349,8 +358,9 @@ export function Documents({ go, initialShipmentId }: { go: (page: Page) => void;
   const load = useCallback(async () => {
     if (!shipmentId) return;
     try {
-      const [page, ready, checks] = await Promise.all([documentsApi.list({ shipment_id: shipmentId }), documentsApi.readiness(shipmentId), verificationApi.get(shipmentId)]);
+      const [page, ready, checks, shipmentReviews] = await Promise.all([documentsApi.list({ shipment_id: shipmentId }), documentsApi.readiness(shipmentId), verificationApi.get(shipmentId), reviewsApi.list(shipmentId).catch(() => [] as Review[])]);
       setDocs(page.items);
+      setReviews(shipmentReviews);
       setReadiness(ready);
       setVerification(checks);
     } catch (loadError) {
@@ -401,7 +411,20 @@ export function Documents({ go, initialShipmentId }: { go: (page: Page) => void;
   const categoryName = categories.find((c) => c.code === category)?.name ?? "Documents";
   const needed = readiness?.needed ?? 0;
   const pct = readiness?.readiness_percent ?? 0;
-  const mismatches = verification?.findings.filter((f) => f.severity === "MISMATCH").length ?? 0;
+  const mismatches = verification?.findings.filter((f) => f.severity === "MISMATCH" && !f.acknowledged).length ?? 0;
+  const openReview = reviews.find(isOpen);
+  const latestReview = openReview ?? reviews.find((r) => r.status === "COMPLETED");
+  const reviewButton = (doc: TradeDocument): ReviewButton => {
+    // Documents this one disagrees with go into the same review, so the reviewer can see both sides.
+    const relatedIds = new Set((verification?.findings ?? []).filter((f) => isProblem(f) && f.document_ids.includes(doc.id)).flatMap((f) => f.document_ids).filter((id) => id !== doc.id));
+    const related = docs.filter((d) => relatedIds.has(d.id) && d.current_version).map((d) => ({ id: d.id, name: d.document_type_name }));
+    const base = { label: "Request human review", onClick: () => setOrdering({ id: doc.id, name: doc.document_type_name, related }) };
+    if (!offer) return { ...base, note: "", disabled: true };
+    if (!offer.available) return { ...base, note: offer.reason ?? "Not available", disabled: true };
+    if (openReview) return { ...base, label: `Review ${openReview.reference} is open`, note: "", disabled: true };
+    if (shipment.archived_at) return { ...base, note: "Shipment archived", disabled: true };
+    return { ...base, note: offer.per_document ? `${formatMoney(offer.per_document)} / document` : `${formatMoney(offer.full_set)} / shipment`, disabled: false };
+  };
   const toCheck = verification?.findings.filter((f) => f.severity === "NEEDS_REVIEW" && !f.acknowledged).length ?? 0;
   const problemText = [mismatches ? ` · ${mismatches} mismatch${mismatches > 1 ? "es" : ""}` : "", toCheck ? ` · ${toCheck} to check` : ""].join("");
 
@@ -416,6 +439,7 @@ export function Documents({ go, initialShipmentId }: { go: (page: Page) => void;
       <div className="ai-speed"><Icon name="sparkle" size={14}/><span><strong>{readiness ? `${readiness.uploaded} of ${needed} uploaded` : ""}</strong>{readiness?.unconfirmed_conditions ? ` · ${readiness.unconfirmed_conditions} to confirm` : ""}{problemText}{ai ? (!ai.configured ? " · AI reading not available yet" : ai.consent?.current ? "" : " · AI reading off") : ""}</span></div>
       <div className="progress"><i style={{ width: `${pct}%` }}/></div><span>{pct}%</span>
     </div>
+    {latestReview && <ReviewBanner review={latestReview} onCancelled={() => { void load(); }}/>}
     <div className="document-layout">
       <aside className="doc-categories"><h3>Categories</h3>
         {visibleCategories.map((c) => <button className={c.code === category ? "active" : ""} key={c.code} onClick={() => { setCategory(c.code); setSelected(""); }}><Icon name={CATEGORY_ICONS[c.code] ?? "file"}/>{c.name}<span>{counts[c.code] ?? 0}</span></button>)}
@@ -447,10 +471,11 @@ export function Documents({ go, initialShipmentId }: { go: (page: Page) => void;
           return <button className={`doc-row ${isSelected ? "selected" : ""}`} onClick={() => setSelected(row.key)} key={row.key}><span className={`file-tile ${tone}`}><Icon name="file"/></span><div><strong>{row.doc.document_type_name}</strong><p>{row.doc.current_version?.original_filename}{row.doc.version_count > 1 ? ` · v${row.doc.current_version?.version_number}` : ""}</p></div><span className={`requirement ${(level ?? "OPTIONAL").replace("_", "-").toLowerCase()}`}>{level ? REQUIREMENT_LABELS[level] : "Additional"}</span><Badge tone={tone}>{label}</Badge><Icon name="arrow" size={15}/></button>;
         })}
       </section>
-      {current?.kind === "document" && <DocumentPanel doc={current.doc} requirement={current.requirement} types={types} ai={ai} findings={verification?.findings.filter((f) => f.document_ids.includes(current.doc.id)) ?? []} onVerification={() => { void load(); }} onAiChanged={loadAi} onChanged={() => { void load(); }} onRemoved={() => { setSelected(""); void load(); }}/>}
+      {current?.kind === "document" && <DocumentPanel doc={current.doc} requirement={current.requirement} types={types} ai={ai} review={reviewButton(current.doc)} findings={verification?.findings.filter((f) => f.document_ids.includes(current.doc.id)) ?? []} onVerification={() => { void load(); }} onAiChanged={loadAi} onChanged={() => { void load(); }} onRemoved={() => { setSelected(""); void load(); }}/>}
       {current?.kind === "missing" && <RequirementPanel shipmentId={shipment.id} requirement={current.requirement} onUpload={() => openUpload([], current.requirement.document_type)} onChanged={setReadiness}/>}
       {!current && <aside className="verification-panel"><p className="verify-summary">Select a document to see its details.</p></aside>}
     </div>
+    {ordering !== false && offer?.available && <ReviewModal offer={offer} shipmentId={shipment.id} documentCount={docs.filter((d) => d.current_version).length} document={ordering} onClose={() => setOrdering(false)} onCreated={() => { setOrdering(false); void load(); }}/>}
     {uploading && <UploadModal shipment={shipment} types={types} files={uploading.files} documentType={uploading.type} onClose={() => setUploading(null)} onDone={() => { void load(); }}/>}
   </>;
 }

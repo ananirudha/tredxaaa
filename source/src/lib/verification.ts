@@ -23,6 +23,8 @@ export type Finding = {
   evidence: Evidence[];
   document_ids: string[];
   acknowledged: boolean;
+  accepted_note?: string | null;
+  accepted_in_review?: string | null;
 };
 
 export type Verification = {

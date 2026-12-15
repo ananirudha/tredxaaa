@@ -2,19 +2,19 @@ import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Badge, PageTitle } from "../components/ui";
 import { activityLook, dashboardApi, greeting, timeAgo, type ActivityEvent, type DashboardSummary } from "../lib/dashboard";
+import { ReviewQueue } from "./ReviewQueue";
 import { STAGE_LABELS, STATUS_LABELS, STATUS_TONES, type Milestone } from "../lib/shipments";
 import type { Page, Role } from "../types";
 
 // The other workspaces are not built yet. Their cards keep the design's sample figures and say so.
-const sampleStatsByRole: Record<Exclude<Role, "Importer">, [string, string, string, string][]> = {
+const sampleStatsByRole: Record<Exclude<Role, "Importer" | "C&F Agent">, [string, string, string, string][]> = {
   Exporter: [["Active quotations", "18", "6 awaiting reply", "file"], ["Confirmed orders", "9", "+12% this quarter", "box"], ["In transit", "7", "2 arriving soon", "truck"], ["Buyer matches", "34", "11 high compatibility", "users"]],
-  "C&F Agent": [["Active assignments", "24", "6 due this week", "box"], ["At customs", "8", "2 need attention", "shield"], ["Documents to review", "13", "5 received today", "file"], ["Clients", "17", "3 new this month", "users"]],
   Administrator: [["Platform users", "2,486", "+8.4% this month", "users"], ["Pending verification", "38", "12 high priority", "shield"], ["Active trades", "624", "$18.2M declared value", "box"], ["AI reviews", "1,204", "96.8% processed", "sparkle"]],
 };
 
 const LEVEL_CLASS = { HIGH: ["high", "HIGH"], DUE_SOON: ["medium", "DUE SOON"], UPDATE: ["low", "UPDATE"] } as const;
 const ISSUE_BUTTON = { MISMATCH: "Review mismatch", NEEDS_REVIEW: "Check values", UNREADABLE: "Upload a clearer copy" } as const;
-const ACTION_BUTTON = { mismatch: "Review now", unreadable: "Re-upload", needs_review: "Check now", missing_documents: "Upload", unconfirmed_conditions: "Confirm" } as const;
+const ACTION_BUTTON = { mismatch: "Review now", unreadable: "Re-upload", needs_review: "Check now", missing_documents: "Upload", unconfirmed_conditions: "Confirm", review_payment: "View" } as const;
 
 function stepDate(stage: Milestone): string {
   if (stage.status === "COMPLETED" && stage.completed_at) return new Date(stage.completed_at).toLocaleDateString(undefined, { day: "numeric", month: "short" });
@@ -30,8 +30,8 @@ export function Overview({ role, userName, go, openDocuments }: { role: Role; us
   const firstName = userName.split(" ")[0] || "there";
   const importer = role === "Importer";
   return <>
-    <PageTitle title={`${greeting()}, ${firstName}`} sub={importer ? "Here’s what’s happening with your international trade operations." : `Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{importer ? "New import request" : role === "Exporter" ? "Add product" : role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
-    {importer ? <ImporterOverview go={go} openDocuments={openDocuments}/> : <SampleOverview role={role}/>}
+    <PageTitle title={`${greeting()}, ${firstName}`} sub={importer ? "Here’s what’s happening with your international trade operations." : `Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={role === "C&F Agent" ? undefined : <button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{importer ? "New import request" : role === "Exporter" ? "Add product" : "Invite user"}</button>}/>
+    {importer ? <ImporterOverview go={go} openDocuments={openDocuments}/> : role === "C&F Agent" ? <ReviewQueue/> : <SampleOverview role={role}/>}
     {showRequest && <div className="modal-backdrop" onClick={() => setShowRequest(false)}><div className="modal" role="dialog" aria-labelledby="new-request-title" onClick={(e) => e.stopPropagation()}>
       <div className="modal-top"><div><span className="kicker">COMING SOON</span><h2 id="new-request-title">{importer ? "Import requests" : "Not available yet"}</h2></div><button onClick={() => setShowRequest(false)} aria-label="Close">×</button></div>
       <p className="modal-note">{importer ? "Posting an import request and matching with exporters is part of a later update. You can already create a shipment and upload its documents for checking." : "This workspace is not built yet."}</p>
@@ -118,7 +118,7 @@ function ImporterOverview({ go, openDocuments }: { go: (p: Page) => void; openDo
   </>;
 }
 
-function SampleOverview({ role }: { role: Exclude<Role, "Importer"> }) {
+function SampleOverview({ role }: { role: Exclude<Role, "Importer" | "C&F Agent"> }) {
   return <>
     <p className="sample-note">Sample figures. The {role} workspace is not built yet.</p>
     <section className="stats-grid">

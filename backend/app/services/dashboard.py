@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.deps import Principal
-from app.models import Document, FindingSeverity, Shipment, ShipmentStatus
+from app.models import Document, FindingSeverity, ReviewRequest, Shipment, ShipmentStatus
 from app.models.documents import ProcessingStatus
 from app.schemas.dashboard import (
     ActiveImportsStat,
@@ -27,6 +27,7 @@ from app.schemas.dashboard import (
     PriorityShipment,
 )
 from app.services import documents as document_service
+from app.services import reviews as review_service
 from app.services import shipments as shipment_service
 from app.services import verification as verification_service
 
@@ -59,7 +60,7 @@ def _open_findings(db: Session, shipment_id: uuid.UUID):
     run = verification_service.latest_run(db, shipment_id)
     if run is None:
         return [], []
-    mismatches = [f for f in run.findings if f.severity == FindingSeverity.MISMATCH]
+    mismatches = [f for f in run.findings if f.severity == FindingSeverity.MISMATCH and not f.acknowledged]
     to_check = [f for f in run.findings if f.severity == FindingSeverity.NEEDS_REVIEW and not f.acknowledged]
     return mismatches, to_check
 
@@ -109,6 +110,10 @@ def summary(db: Session, principal: Principal) -> DashboardSummary:
             .group_by(Document.shipment_id)
         ).all()
     )
+
+    pending_reviews: dict[uuid.UUID, ReviewRequest] = {
+        r.shipment_id: r for r in review_service.open_payment_pending(db, principal.company_id)
+    }
 
     ready = needed = attention_docs = missing_docs = 0
     items: list[AttentionItem] = []
@@ -178,6 +183,15 @@ def summary(db: Session, principal: Principal) -> DashboardSummary:
                 "unconfirmed_conditions",
                 "Confirm which documents apply",
                 f"{_plural(r.unconfirmed_conditions, 'document')} depend on your answer",
+            )
+
+        pending = pending_reviews.get(s.id)
+        if pending:
+            add(
+                "UPDATE",
+                "review_payment",
+                "Pay for human review",
+                f"{pending.reference} · {review_service.format_money(pending.price_minor, pending.currency)}",
             )
 
         if mismatches:

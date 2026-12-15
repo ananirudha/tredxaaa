@@ -59,7 +59,14 @@ AttentionLevel = Literal["HIGH", "DUE_SOON", "UPDATE"]
 
 class AttentionItem(BaseModel):
     level: AttentionLevel
-    kind: Literal["mismatch", "unreadable", "needs_review", "missing_documents", "unconfirmed_conditions"]
+    kind: Literal[
+        "mismatch",
+        "unreadable",
+        "needs_review",
+        "missing_documents",
+        "unconfirmed_conditions",
+        "review_payment",
+    ]
     title: str
     detail: str
     shipment_id: uuid.UUID
