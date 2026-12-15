@@ -86,7 +86,7 @@ export default function App() {
       {page === "Overview" && <Overview role={role} userName={userName} go={setPage}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
-      {page === "Documents" && <Documents/>}
+      {page === "Documents" && <Documents go={setPage}/>}
       {page === "Shipments" && <Shipments/>}
       {page === "Clearance" && <Clearance/>}
       {page === "Messages" && <Messages/>}

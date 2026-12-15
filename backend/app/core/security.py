@@ -63,3 +63,17 @@ def decode_access_token(token: str) -> dict:
     if payload.get("typ") != "access":
         raise jwt.InvalidTokenError("Wrong token type")
     return payload
+
+
+def create_file_token(version_id: uuid.UUID, seconds: int) -> str:
+    """A short-lived link token for one document version (local storage downloads)."""
+    now = datetime.now(UTC)
+    payload = {"vid": str(version_id), "iat": now, "exp": now + timedelta(seconds=seconds), "typ": "file"}
+    return jwt.encode(payload, get_settings().signing_secret(), algorithm="HS256")
+
+
+def decode_file_token(token: str) -> uuid.UUID:
+    payload = jwt.decode(token, get_settings().signing_secret(), algorithms=["HS256"])
+    if payload.get("typ") != "file":
+        raise jwt.InvalidTokenError("Wrong token type")
+    return uuid.UUID(payload["vid"])
