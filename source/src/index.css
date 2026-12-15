@@ -235,3 +235,10 @@ button.danger:disabled{opacity:.6}
 .table-empty{padding:14px 15px}
 .wide-modal{width:min(560px,100%);max-height:calc(100vh - 40px);overflow:auto}
 .wide-modal textarea{width:100%}
+
+/* Clearance Management (importer) */
+.clearance-bar{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:14px}.clearance-bar label{display:flex;flex-direction:column;gap:5px;font-size:10px;font-weight:600;flex:1;max-width:520px}.clearance-bar select{height:36px;border:1px solid #d8e3e7;border-radius:6px;padding:0 10px;background:white;font-size:11px}
+button.task{width:100%;text-align:left;background:none}button.task:disabled{cursor:default}button.task:not(:disabled):hover{background:#f7fafb}.task.blocked>span{border-color:#d36b5f}
+.document-health.warn{background:#fdf6ea;color:#9a6a1f}.clearance-side .full{display:flex;justify-content:center;align-items:center;gap:6px;margin-top:12px;text-decoration:none}
+.panel-empty-state{padding:28px}.panel-empty-state h2{font:700 15px Manrope}.panel-empty-state p{font-size:11px;color:#5c7282;margin-top:6px;max-width:560px;line-height:1.6}
+.task-badge{font-style:normal;flex-shrink:0}.clearance-bar{flex-wrap:wrap}.clearance-bar label{min-width:0;flex-basis:280px}.clearance-bar select{width:100%;min-width:0}

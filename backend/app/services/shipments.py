@@ -379,6 +379,10 @@ def change_status(
     if when > now():
         raise AppError(422, "validation_error", "The event time cannot be in the future.")
 
+    if new_status == ShipmentStatus.DELIVERED:
+        from app.services import clearance as clearance_service
+
+        clearance_service.ensure_can_deliver(db, shipment)
     shipment.status = new_status
     if new_status == ShipmentStatus.IN_TRANSIT and shipment.actual_departure is None:
         shipment.actual_departure = when.date()
@@ -395,6 +399,10 @@ def change_status(
             occurred_at=when,
         )
     )
+    if new_status == ShipmentStatus.ARRIVED:
+        from app.services import clearance as clearance_service
+
+        clearance_service.on_shipment_arrived(db, shipment)
     if new_status == ShipmentStatus.DELIVERED:
         # The importer is confirming receipt of their own goods, which is the delivery stage itself.
         delivery = next(m for m in shipment.milestones if m.stage == TimelineStage.SHIPMENT_DELIVERY)

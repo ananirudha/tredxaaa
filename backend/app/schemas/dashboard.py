@@ -68,13 +68,14 @@ class AttentionItem(BaseModel):
         "missing_documents",
         "unconfirmed_conditions",
         "review_payment",
+        "clearance_blocked",
     ]
     title: str
     detail: str
     shipment_id: uuid.UUID
     shipment_reference: str
     estimated_arrival: date | None
-    page: Literal["Documents", "Shipments"]
+    page: Literal["Documents", "Shipments", "Clearance"]
 
 
 class DashboardSummary(BaseModel):

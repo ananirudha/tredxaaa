@@ -15,7 +15,7 @@ const sampleStatsByRole: Record<Exclude<Role, "Importer" | "C&F Agent">, [string
 
 const LEVEL_CLASS = { HIGH: ["high", "HIGH"], DUE_SOON: ["medium", "DUE SOON"], UPDATE: ["low", "UPDATE"] } as const;
 const ISSUE_BUTTON = { MISMATCH: "Review mismatch", NEEDS_REVIEW: "Check values", UNREADABLE: "Upload a clearer copy" } as const;
-const ACTION_BUTTON = { mismatch: "Review now", unreadable: "Re-upload", needs_review: "Check now", missing_documents: "Upload", unconfirmed_conditions: "Confirm", review_payment: "View" } as const;
+const ACTION_BUTTON = { mismatch: "Review now", unreadable: "Re-upload", needs_review: "Check now", missing_documents: "Upload", unconfirmed_conditions: "Confirm", review_payment: "View", clearance_blocked: "Open" } as const;
 
 function stepDate(stage: Milestone): string {
   if (stage.status === "COMPLETED" && stage.completed_at) return new Date(stage.completed_at).toLocaleDateString(undefined, { day: "numeric", month: "short" });
@@ -26,13 +26,13 @@ function plural(n: number, word: string) {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-export function Overview({ role, userName, go, openDocuments }: { role: Role; userName: string; go: (p: Page) => void; openDocuments: (shipmentId: string) => void }) {
+export function Overview({ role, userName, go, openDocuments, openClearance }: { role: Role; userName: string; go: (p: Page) => void; openDocuments: (shipmentId: string) => void; openClearance: (shipmentId: string) => void }) {
   const [showRequest, setShowRequest] = useState(false);
   const firstName = userName.split(" ")[0] || "there";
   const importer = role === "Importer";
   return <>
     <PageTitle title={`${greeting()}, ${firstName}`} sub={importer ? "Here’s what’s happening with your international trade operations." : `Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={role === "C&F Agent" ? undefined : <button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{importer ? "New import request" : role === "Exporter" ? "Add product" : "Invite user"}</button>}/>
-    {importer ? <ImporterOverview go={go} openDocuments={openDocuments}/> : role === "C&F Agent" ? <ReviewQueue/> : <SampleOverview role={role}/>}
+    {importer ? <ImporterOverview go={go} openDocuments={openDocuments} openClearance={openClearance}/> : role === "C&F Agent" ? <ReviewQueue/> : <SampleOverview role={role}/>}
     {showRequest && importer && <RequestModal onClose={() => setShowRequest(false)} onSaved={() => { setShowRequest(false); go("Requests"); }}/>}
     {showRequest && !importer && <div className="modal-backdrop" onClick={() => setShowRequest(false)}><div className="modal" role="dialog" aria-labelledby="new-request-title" onClick={(e) => e.stopPropagation()}>
       <div className="modal-top"><div><span className="kicker">COMING SOON</span><h2 id="new-request-title">Not available yet</h2></div><button onClick={() => setShowRequest(false)} aria-label="Close">×</button></div>
@@ -42,7 +42,7 @@ export function Overview({ role, userName, go, openDocuments }: { role: Role; us
   </>;
 }
 
-function ImporterOverview({ go, openDocuments }: { go: (p: Page) => void; openDocuments: (shipmentId: string) => void }) {
+function ImporterOverview({ go, openDocuments, openClearance }: { go: (p: Page) => void; openDocuments: (shipmentId: string) => void; openClearance: (shipmentId: string) => void }) {
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [activity, setActivity] = useState<ActivityEvent[] | null>(null);
   const [activityLimit, setActivityLimit] = useState(5);
@@ -112,7 +112,7 @@ function ImporterOverview({ go, openDocuments }: { go: (p: Page) => void; openDo
         <div className="panel-title"><div><h2>Needs your attention</h2><p>{!data ? "Checking…" : data.attention_total ? `${plural(data.attention_total, "item")} ${data.attention_total === 1 ? "requires" : "require"} action` : "Nothing needs action right now"}</p></div></div>
         {data?.attention.map((item, i) => {
           const [cls, label] = LEVEL_CLASS[item.level];
-          return <div className={`attention-item ${i === data.attention.length - 1 ? "last" : ""}`} key={`${item.shipment_id}-${item.kind}`}><span className={`priority ${cls}`}>{label}</span><strong>{item.title}</strong><p>{item.detail}</p><button onClick={() => item.page === "Documents" ? openDocuments(item.shipment_id) : go(item.page)}>{ACTION_BUTTON[item.kind]}</button></div>;
+          return <div className={`attention-item ${i === data.attention.length - 1 ? "last" : ""}`} key={`${item.shipment_id}-${item.kind}`}><span className={`priority ${cls}`}>{label}</span><strong>{item.title}</strong><p>{item.detail}</p><button onClick={() => item.page === "Documents" ? openDocuments(item.shipment_id) : item.page === "Clearance" ? openClearance(item.shipment_id) : go(item.page)}>{ACTION_BUTTON[item.kind]}</button></div>;
         })}
         {data && data.attention_total > data.attention.length && <p className="panel-empty">{data.attention_total - data.attention.length} more on the Documents page.</p>}
       </aside>

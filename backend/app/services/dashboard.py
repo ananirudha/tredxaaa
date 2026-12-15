@@ -13,7 +13,18 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.deps import Principal
-from app.models import Document, FindingSeverity, Order, ReviewRequest, Shipment, ShipmentStatus
+from app.models import (
+    ClearanceCase,
+    ClearanceStatus,
+    ClearanceStep,
+    ClearanceStepStatus,
+    Document,
+    FindingSeverity,
+    Order,
+    ReviewRequest,
+    Shipment,
+    ShipmentStatus,
+)
 from app.models.documents import ProcessingStatus
 from app.schemas.dashboard import (
     ActiveImportsStat,
@@ -26,6 +37,7 @@ from app.schemas.dashboard import (
     PriorityIssue,
     PriorityShipment,
 )
+from app.services import clearance as clearance_service
 from app.services import documents as document_service
 from app.services import orders as order_service
 from app.services import reviews as review_service
@@ -118,6 +130,19 @@ def summary(db: Session, principal: Principal) -> DashboardSummary:
         .select_from(Order)
         .where(Order.company_id == principal.company_id, Order.status.in_(order_service.ACTIVE_ORDER))
     )
+    blocked_steps: dict[uuid.UUID, tuple[str, str]] = {
+        case.shipment_id: (case.reference, f"{clearance_service.STEP_LABELS[step.key]}: {step.note}")
+        for case, step in db.execute(
+            select(ClearanceCase, ClearanceStep)
+            .join(ClearanceStep, ClearanceStep.case_id == ClearanceCase.id)
+            .where(
+                ClearanceCase.company_id == principal.company_id,
+                ClearanceCase.status == ClearanceStatus.IN_PROGRESS,
+                ClearanceStep.status == ClearanceStepStatus.BLOCKED,
+            )
+            .order_by(ClearanceStep.position)
+        ).all()
+    }
     pending_reviews: dict[uuid.UUID, ReviewRequest] = {
         r.shipment_id: r for r in review_service.open_payment_pending(db, principal.company_id)
     }
@@ -190,6 +215,16 @@ def summary(db: Session, principal: Principal) -> DashboardSummary:
                 "unconfirmed_conditions",
                 "Confirm which documents apply",
                 f"{_plural(r.unconfirmed_conditions, 'document')} depend on your answer",
+            )
+
+        blocked = blocked_steps.get(s.id)
+        if blocked:
+            add(
+                "HIGH",
+                "clearance_blocked",
+                "Unblock customs clearance",
+                f"{blocked[0]} · {blocked[1]}",
+                "Clearance",
             )
 
         pending = pending_reviews.get(s.id)

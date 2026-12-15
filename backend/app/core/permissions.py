@@ -18,6 +18,7 @@ class Permission(enum.StrEnum):
     MEMBERS_MANAGE = "members:manage"
     TRADE_READ = "trade:read"
     TRADE_WRITE = "trade:write"
+    CLEARANCE_RELEASE = "clearance:release"
     REVIEW_ASSIGNED = "review:assigned"
     PLATFORM_ADMIN = "platform:admin"
 
@@ -32,6 +33,8 @@ ROLE_PERMISSIONS: dict[MemberRole, frozenset[Permission]] = {
             Permission.MEMBERS_MANAGE,
             Permission.TRADE_READ,
             Permission.TRADE_WRITE,
+            # Recording the customs release completes C&F clearance, so only the owner may do it.
+            Permission.CLEARANCE_RELEASE,
         }
     ),
     MemberRole.IMPORTER_STAFF: frozenset(
