@@ -2,7 +2,8 @@
 
 interface ImportMetaEnv {
   readonly VITE_GOOGLE_CLIENT_ID?: string;
-  readonly VITE_GOOGLE_AUTH_ENDPOINT?: string;
+  readonly VITE_API_BASE_URL?: string;
+  readonly VITE_DEV_API_PROXY?: string;
 }
 
 interface ImportMeta {

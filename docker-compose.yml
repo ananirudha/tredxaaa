@@ -1,0 +1,20 @@
+# Local development services only. Credentials here are for your machine, not for production.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: tradexa
+      POSTGRES_PASSWORD: tradexa
+      POSTGRES_DB: tradexa
+    ports:
+      - "5432:5432"
+    volumes:
+      - tradexa-pg:/var/lib/postgresql/data
+      - ./backend/scripts/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tradexa"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  tradexa-pg:

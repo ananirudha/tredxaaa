@@ -1,27 +1,28 @@
 Tradexa/
 ├── README.md
 ├── FOLDER_STRUCTURE.txt
-├── source/
-│   ├── index.html                  # HTML shell
-│   ├── package.json                # Dependencies and scripts
-│   ├── pnpm-lock.yaml
-│   ├── tsconfig.json
-│   ├── vite.config.ts
-│   ├── .mise.toml
-│   ├── .gitignore
-│   ├── public/
-│   │   └── favicon.png
-│   └── src/
-│       ├── App.tsx                 # Application components and JavaScript logic
-│       ├── main.tsx                # React entry point
-│       ├── index.css               # Complete CSS
-│       ├── vite-env.d.ts
-│       └── assets/
-│           └── tradexa-port.png
-└── production-build/
-    ├── index.html                  # Browser-ready HTML
-    ├── robots.txt
-    └── assets/
-        ├── index-*.css             # Browser-ready CSS
-        ├── index-*.js              # Browser-ready JavaScript
-        └── tradexa-port-*.png
+├── docker-compose.yml            # Local PostgreSQL
+├── .github/workflows/ci.yml      # Backend tests + frontend build
+├── backend/
+│   ├── pyproject.toml / uv.lock  # Python dependencies
+│   ├── alembic.ini, alembic/     # Database migrations
+│   ├── app/
+│   │   ├── main.py               # FastAPI app
+│   │   ├── cli.py                # Operator commands (companies, invitations)
+│   │   ├── core/                 # Config, security, permissions, errors, request dependencies
+│   │   ├── db/                   # SQLAlchemy base and session
+│   │   ├── models/               # Database tables
+│   │   ├── schemas/              # Request/response models
+│   │   ├── services/             # Business logic (auth, audit, mail)
+│   │   └── api/v1/               # HTTP routes
+│   └── tests/
+└── source/
+    ├── index.html, vite.config.ts, package.json, pnpm-lock.yaml
+    └── src/
+        ├── App.tsx               # App shell and session restore
+        ├── lib/api.ts            # API client
+        ├── auth/                 # Sign-in, registration, password reset, invitations
+        ├── components/           # Header, Sidebar, Icon, shared UI
+        ├── pages/                # One file per page
+        ├── navigation.ts, types.ts
+        └── index.css
