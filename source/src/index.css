@@ -93,3 +93,12 @@ button { cursor: pointer; }
 .intro-overlay{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 42%,#123b43 0%,#071820 68%);animation:intro-exit .45s 1.75s both}.intro-content{text-align:center}.intro-wordmark{display:flex;align-items:center;justify-content:center;gap:12px;color:#fff;font:700 32px Manrope;letter-spacing:-1px;animation:intro-reveal .6s .15s both}.intro-wordmark strong{color:#45b5bd}.intro-mark{height:31px;display:flex;align-items:flex-end;gap:3px;transform:skew(-8deg)}.intro-mark i{display:block;width:8px;border-radius:2px;background:#39aab5;transform:scaleY(0);transform-origin:bottom;animation:intro-bar .45s both}.intro-mark i:nth-child(1){height:16px;animation-delay:.15s}.intro-mark i:nth-child(2){height:28px;background:#fff;animation-delay:.28s}.intro-mark i:nth-child(3){height:22px;animation-delay:.41s}.intro-rule{height:2px;width:0;margin:20px auto;background:#45b5bd;animation:intro-line .5s .55s forwards}.intro-content>p{color:#d0dcdf;font:600 19px/1.5 Manrope;letter-spacing:-.3px;animation:intro-reveal .65s .72s both}.intro-content>p em{color:#6ed09e;font-style:normal}
 @keyframes intro-bar{to{transform:scaleY(1)}}@keyframes intro-line{to{width:86px}}@keyframes intro-reveal{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}@keyframes intro-exit{to{opacity:0;visibility:hidden}}
 @media(prefers-reduced-motion:reduce){.auth-story .auth-kicker,.auth-story h1,.auth-story>p,.auth-proof,.port-caption,.auth-card,.intro-overlay,.intro-wordmark,.intro-mark i,.intro-rule,.intro-content>p{animation:none}}
+.profile-trigger{background:none;border-top:0;border-right:0;border-bottom:0;color:inherit;font:inherit;cursor:pointer}
+.profile-chevron{font-size:12px!important;color:#7d8f9c;margin-left:4px;line-height:1}
+.profile-menu{position:absolute;right:0;top:calc(100% + 8px);min-width:170px;background:#fff;border:1px solid var(--border);border-radius:7px;box-shadow:0 10px 25px #07151d1f;padding:5px;z-index:40;display:flex;flex-direction:column}
+.profile-menu button{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:5px;font-size:11px;color:#17313e;text-align:left;background:none}
+.profile-menu button:hover{background:#eef5f6}
+.profile-menu svg{color:#687d8d}
+.profile-password{margin-top:16px}
+.app-loading{min-height:100vh;display:flex;align-items:center;justify-content:center;color:#687d8d;font-size:12px}
+.profile-settings-fields .password-input input{width:100%;box-sizing:border-box}
