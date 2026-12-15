@@ -188,3 +188,11 @@ button.danger:disabled{opacity:.6}
 .checks-passed{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
 .checks-passed li{display:flex;gap:6px;align-items:center;font-size:9px;color:#3f7350}
 .checks-passed svg{flex-shrink:0}
+/* Overview on live data */
+.panel-empty{font-size:10px;color:#82939e;padding:12px 0;border-top:1px solid #edf1f3}
+.journey-note{font-size:10px;color:#5c7282;display:flex;align-items:center;gap:8px;margin-top:4px}
+.journey-note .text-button{display:inline-flex;align-items:center;gap:4px;margin:0}
+.journey-empty .card-heading{align-items:center}
+.modal-note{font-size:11px;color:#5c7282;line-height:1.6;margin:6px 0 4px}
+.sample-note{font-size:10px;color:#9a6919;background:#fff2d8;border-radius:6px;padding:6px 10px;margin-bottom:12px;display:inline-block}
+.activity>span:last-child:empty{display:block}

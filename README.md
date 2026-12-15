@@ -16,8 +16,10 @@ The backend is being built in phases (see the Phase 1 architecture assessment).
 - **Phase 3:** shipments, their parties, the 6-stage trade timeline, priority shipments, manual status updates and the activity feed. The Shipment Tracking page uses real data.
 - **Phase 4:** the Document Center: private document storage, uploads with type and size checks, versions, downloads through short-lived links, a per-shipment document checklist and the readiness calculation. AI reading and verification of documents arrive in Phases 5 and 6, so documents show as "Uploaded · not checked" until then.
 - **Phase 5:** AI document reading. With the account owner's consent and a configured API key, each upload is queued, a worker sends it to Claude (Anthropic) and stores the details it reads (document number, parties, amounts, quantities, ports and so on, with the page each came from). Results are shown as "Read by AI · not verified"; verification across documents is Phase 6.
+- **Phase 6:** cross-document checks. Rule-based checks compare the documents of a shipment with each other and with the shipment record, show each mismatch with both values and pages, and drive readiness and the Documents review stage.
+- **Phase 7:** the importer Overview runs on real data: active imports, shipments in transit and arriving within 7 days, document health across active shipments, the priority shipment's timeline with its open document problem, recent activity, and a "Needs your attention" list built from mismatches, unreadable files, values to check and missing documents (`GET /api/v1/dashboard/summary`).
 
-Other pages (Overview statistics, Clearance, Messages and so on) still show the **Figma design examples**, not real records, until their phase connects them to the database.
+The Overview for the importer workspace uses real data. "Open requests" shows a dash until import requests are built (Phase 9). Other pages (Clearance, Messages and so on) and the Overview of the not-yet-built Exporter, C&F and Administrator workspaces still show the **Figma design examples**, labelled as samples, until their phase connects them to the database.
 
 ### Trade timeline rules
 
@@ -151,6 +153,7 @@ See `backend/.env.example` and `source/.env.example`. Never commit real `.env` f
 | `MAX_UPLOAD_MB`, `MAX_FILES_PER_UPLOAD`, `DOWNLOAD_LINK_SECONDS` | Upload limits and download link lifetime | Optional |
 | `ANTHROPIC_API_KEY` | AI document reading (leave empty to keep it off) | Claude Console (platform.claude.com), API keys. Server only, never in the frontend |
 | `AI_MODEL`, `AI_MAX_ATTEMPTS`, `AI_REQUEST_TIMEOUT_SECONDS` | AI model and retry settings | Optional |
+| `BUSINESS_TIMEZONE` | Calendar for "this month" and "arriving soon" on the Overview (default `Asia/Dhaka`) | Optional |
 
 ## Known limitations
 
@@ -158,6 +161,7 @@ See `backend/.env.example` and `source/.env.example`. Never commit real `.env` f
 - AI reading has been tested with a stand-in provider; it has not yet been run against the real Anthropic API from this repository, because no key is configured here.
 - The cross-document rules are a starting point for sea imports into Bangladesh, not a customs or legal determination. They should be reviewed with an experienced C&F agent before relying on them.
 - There is no downloadable verification report yet; results are shown in the Document Center. Human review on the Document Center is shown as "coming soon" (Phase 8); the earlier simulated payment screen was removed because it did not take a real payment.
+- The Overview summary is computed on each request from up to 200 active shipments. That is fine for one importer today; a company with far more would need a precomputed summary.
 - Removed documents keep their stored files; a retention and purge policy is still to be decided.
 - The sign-in email cannot be changed yet (it needs an email-verification step).
 - Rate limiting is per API process. Use a shared store before running several API processes.

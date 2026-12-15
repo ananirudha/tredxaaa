@@ -36,6 +36,10 @@ export default function App() {
   const [photo, setPhoto] = useState("");
   const [page, setPage] = useState<Page>("Overview");
   const [menu, setMenu] = useState(false);
+  // Shipment the Overview asked the Documents page to open; cleared on ordinary navigation.
+  const [docShipment, setDocShipment] = useState<string | undefined>();
+  const navigate = useCallback((next: Page) => { setDocShipment(undefined); setPage(next); }, []);
+  const openDocuments = useCallback((shipmentId: string) => { setDocShipment(shipmentId); setPage("Documents"); }, []);
 
   const signedIn = useCallback((user: Me) => {
     setMe(user);
@@ -80,13 +84,13 @@ export default function App() {
   const role = me.role_label;
   const userName = displayName(me);
   return <div className="app-shell">
-    <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)}/>
+    <Sidebar role={role} page={page} setPage={navigate} open={menu} close={() => setMenu(false)}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
     <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onOpenSettings={() => setPage("Settings")} onSignOut={() => { void signOut(); }}/><main>
-      {page === "Overview" && <Overview role={role} userName={userName} go={setPage}/>}
+      {page === "Overview" && <Overview role={role} userName={userName} go={navigate} openDocuments={openDocuments}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
-      {page === "Documents" && <Documents go={setPage}/>}
+      {page === "Documents" && <Documents key={docShipment || "default"} go={navigate} initialShipmentId={docShipment}/>}
       {page === "Shipments" && <Shipments/>}
       {page === "Clearance" && <Clearance/>}
       {page === "Messages" && <Messages/>}
