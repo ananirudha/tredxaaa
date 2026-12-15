@@ -316,7 +316,7 @@ function RequirementPanel({ shipmentId, requirement, onUpload, onChanged }: {
   </aside>;
 }
 
-export function Documents({ go }: { go: (page: Page) => void }) {
+export function Documents({ go, initialShipmentId }: { go: (page: Page) => void; initialShipmentId?: string }) {
   const [shipments, setShipments] = useState<ShipmentSummary[] | null>(null);
   const [shipmentId, setShipmentId] = useState("");
   const [categories, setCategories] = useState<DocumentCategory[]>([]);
@@ -339,7 +339,7 @@ export function Documents({ go }: { go: (page: Page) => void }) {
     Promise.all([shipmentsApi.list(), documentsApi.types()])
       .then(([page, catalogue]) => {
         setShipments(page.items);
-        setShipmentId(page.items.find((item) => item.is_priority)?.id || page.items[0]?.id || "");
+        setShipmentId(page.items.find((item) => item.id === initialShipmentId)?.id || page.items.find((item) => item.is_priority)?.id || page.items[0]?.id || "");
         setCategories(catalogue.categories);
         setTypes(catalogue.types);
       })

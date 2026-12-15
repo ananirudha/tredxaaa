@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     app_env: Literal["development", "test", "production"] = "development"
+    # Calendar used for "this month" and "arriving soon" on the dashboard.
+    business_timezone: str = "Asia/Dhaka"
     app_base_url: str = "http://localhost:8443"
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:8443"])
 
