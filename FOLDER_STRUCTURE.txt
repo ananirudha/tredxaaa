@@ -8,7 +8,7 @@ Tradexa/
 │   ├── alembic.ini, alembic/     # Database migrations
 │   ├── app/
 │   │   ├── main.py               # FastAPI app
-│   │   ├── cli.py                # Operator commands (companies, invitations)
+│   │   ├── cli.py                # Operator commands (companies, invitations, AI worker)
 │   │   ├── core/                 # Config, security, permissions, errors, request dependencies
 │   │   ├── db/                   # SQLAlchemy base and session
 │   │   ├── models/               # Database tables

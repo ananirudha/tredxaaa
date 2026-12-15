@@ -15,6 +15,7 @@ The backend is being built in phases (see the Phase 1 architecture assessment).
 - **Phase 2:** accounts, sign-in, sessions, roles, company isolation, audit logging and the operator commands that set up the C&F review partner.
 - **Phase 3:** shipments, their parties, the 6-stage trade timeline, priority shipments, manual status updates and the activity feed. The Shipment Tracking page uses real data.
 - **Phase 4:** the Document Center: private document storage, uploads with type and size checks, versions, downloads through short-lived links, a per-shipment document checklist and the readiness calculation. AI reading and verification of documents arrive in Phases 5 and 6, so documents show as "Uploaded · not checked" until then.
+- **Phase 5:** AI document reading. With the account owner's consent and a configured API key, each upload is queued, a worker sends it to Claude (Anthropic) and stores the details it reads (document number, parties, amounts, quantities, ports and so on, with the page each came from). Results are shown as "Read by AI · not verified"; verification across documents is Phase 6.
 
 Other pages (Overview statistics, Clearance, Messages and so on) still show the **Figma design examples**, not real records, until their phase connects them to the database.
 
@@ -105,6 +106,15 @@ If SMTP is not configured, `invite` prints a one-time link to share privately. T
 - **Readiness** = needed documents that are processed **and** verified ÷ needed documents. Needed = required, plus conditional unless the importer said the condition does not apply. Optional and not-applicable documents are not counted. Readiness stays at 0% until verification exists; the API also returns the upload count separately and the formula itself.
 - The first upload moves the timeline's Documents review stage to in progress. Only verification can complete it.
 
+### AI document reading
+
+- **Off by default, twice over.** Nothing is sent to an AI provider unless `ANTHROPIC_API_KEY` is set on the server **and** the company's owner has agreed to the AI processing terms (Profile settings, or the Document Center). Staff cannot turn it on. Consent, its terms version and who gave it are recorded and audited; when the terms change, owners must agree again.
+- Turning it off cancels queued documents. The worker re-checks consent, the current version and deletion just before sending a file.
+- Run the worker next to the API: `cd backend && uv run tradexa worker` (several can run at once; `--once` processes what is due and exits). Failed calls are retried up to `AI_MAX_ATTEMPTS` times with backoff; permanent failures show a reason and a "Try again" button.
+- The model (`AI_MODEL`, default `claude-opus-5-5`) gets one file and a list of fields for its document type, and must return them in a fixed JSON schema with page numbers. Values are copied as written, never guessed. Unreadable files are marked "re-upload needed". Server-side fallback is enabled for requests the model declines.
+- Reading is not verifying: processing never marks a document verified, never completes Documents review, and readiness does not change until Phase 6.
+- Provider error messages are not stored (only short codes), and extracted values never go to logs or the audit log.
+
 ## Security notes
 
 - Passwords are hashed with Argon2id. Login, registration, reset and invitation endpoints are rate limited.
@@ -130,11 +140,13 @@ See `backend/.env.example` and `source/.env.example`. Never commit real `.env` f
 | `STORAGE_BACKEND`, `STORAGE_LOCAL_PATH` | Where document files are kept (`local` for development, `s3` for production) | — |
 | `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_REGION` | S3-compatible storage (AWS S3, Cloudflare R2, MinIO) | Your storage provider's console; leave the endpoint empty for AWS |
 | `MAX_UPLOAD_MB`, `MAX_FILES_PER_UPLOAD`, `DOWNLOAD_LINK_SECONDS` | Upload limits and download link lifetime | Optional |
+| `ANTHROPIC_API_KEY` | AI document reading (leave empty to keep it off) | Claude Console (platform.claude.com), API keys. Server only, never in the frontend |
+| `AI_MODEL`, `AI_MAX_ATTEMPTS`, `AI_REQUEST_TIMEOUT_SECONDS` | AI model and retry settings | Optional |
 
 ## Known limitations
 
 - The profile photo is saved in the browser on that device only; it will move to private storage with the Settings work.
-- Documents are stored and versioned but not read or verified yet (Phases 5 and 6). Human review on the Document Center is shown as "coming soon" (Phase 8); the earlier simulated payment screen was removed because it did not take a real payment.
+- Documents are read by AI (with consent) but not cross-checked yet (Phase 6). AI reading has been tested with a stand-in provider; it has not yet been run against the real Anthropic API from this repository, because no key is configured here. Human review on the Document Center is shown as "coming soon" (Phase 8); the earlier simulated payment screen was removed because it did not take a real payment.
 - Removed documents keep their stored files; a retention and purge policy is still to be decided.
 - The sign-in email cannot be changed yet (it needs an email-verification step).
 - Rate limiting is per API process. Use a shared store before running several API processes.

@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     max_upload_mb: int = 20
     max_files_per_upload: int = 10
 
+    # AI document processing. Off until a key is set; even then it runs only with the company's consent.
+    anthropic_api_key: str | None = None
+    ai_model: str = "claude-opus-5-5"
+    ai_max_attempts: int = 3
+    ai_request_timeout_seconds: int = 300
+
     login_rate_limit: int = 10
     login_rate_window_seconds: int = 900
 
@@ -52,6 +58,10 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip().startswith("["):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
+
+    @property
+    def ai_configured(self) -> bool:
+        return bool(self.anthropic_api_key)
 
     @property
     def is_production(self) -> bool:

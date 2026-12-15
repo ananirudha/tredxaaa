@@ -105,9 +105,12 @@ def test_refresh_rotates_token_and_detects_reuse(client):
     second_cookie = client.cookies.get("tradexa_refresh")
     assert second_cookie != first_cookie
 
+    # Replace the jar so only the old cookie is sent (cookie jars differ in how they overwrite).
+    client.cookies.clear()
     client.cookies.set("tradexa_refresh", first_cookie, path="/api/v1/auth")
     reused = client.post("/api/v1/auth/refresh", headers=APP_HEADERS)
     assert reused.status_code == 401
+    client.cookies.clear()
     client.cookies.set("tradexa_refresh", second_cookie, path="/api/v1/auth")
     assert client.post("/api/v1/auth/refresh", headers=APP_HEADERS).status_code == 401
 
