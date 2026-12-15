@@ -3,7 +3,7 @@ import type { Page as ListPage, Shipment } from "./shipments";
 
 export type AttentionItem = {
   level: "HIGH" | "DUE_SOON" | "UPDATE";
-  kind: "mismatch" | "unreadable" | "needs_review" | "missing_documents" | "unconfirmed_conditions";
+  kind: "mismatch" | "unreadable" | "needs_review" | "missing_documents" | "unconfirmed_conditions" | "review_payment";
   title: string;
   detail: string;
   shipment_id: string;
@@ -52,6 +52,7 @@ export function activityLook(eventType: string): [icon: string, tone: string] {
   if (eventType.startsWith("document")) return ["file", "green"];
   if (eventType === "shipment.status_changed") return ["truck", "blue"];
   if (eventType.startsWith("ai.")) return ["sparkle", "purple"];
+  if (eventType.startsWith("review.")) return ["users", "purple"];
   if (eventType.startsWith("timeline.")) return ["check", "blue"];
   return ["box", "blue"];
 }

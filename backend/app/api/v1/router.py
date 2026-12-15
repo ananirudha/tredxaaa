@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1 import activity, ai, auth, company, dashboard, documents, me, shipments, verification
+from app.api.v1 import activity, ai, auth, company, dashboard, documents, me, reviews, shipments, verification
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth.router)
@@ -12,6 +12,7 @@ api_router.include_router(documents.router)
 api_router.include_router(ai.router)
 api_router.include_router(verification.router)
 api_router.include_router(dashboard.router)
+api_router.include_router(reviews.router)
 
 
 @api_router.get("/health", tags=["system"])

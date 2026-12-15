@@ -64,7 +64,7 @@ class VerificationFinding(UUIDPk, Base):
 
 
 class FindingAcknowledgement(UUIDPk, Base):
-    """The importer confirmed a 'needs a check' finding is fine. Kept across re-runs by fingerprint."""
+    """A finding confirmed as fine. Kept across re-runs by fingerprint (which includes the values)."""
 
     __tablename__ = "finding_acknowledgements"
 
@@ -81,5 +81,10 @@ class FindingAcknowledgement(UUIDPk, Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
     acknowledged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # Set when a C&F reviewer accepted the difference in a paid human review. Only these
+    # acknowledgements clear a MISMATCH; the importer alone can only accept "needs a check".
+    review_request_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("review_requests.id", ondelete="SET NULL")
+    )
 
     __table_args__ = (UniqueConstraint("shipment_id", "fingerprint", name="uq_finding_ack_fingerprint"),)

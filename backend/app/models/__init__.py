@@ -25,6 +25,18 @@ from app.models.identity import (
     PasswordResetToken,
     User,
 )
+from app.models.review import (
+    ReviewAccessGrant,
+    ReviewDecision,
+    ReviewItem,
+    ReviewItemKind,
+    ReviewOutcome,
+    ReviewRequest,
+    ReviewRequestDocument,
+    ReviewScope,
+    ReviewSettings,
+    ReviewStatus,
+)
 from app.models.trade import (
     TIMELINE_ORDER,
     ActivityEvent,
@@ -48,6 +60,16 @@ from app.models.verification import (
 )
 
 __all__ = [
+    "ReviewAccessGrant",
+    "ReviewDecision",
+    "ReviewItem",
+    "ReviewItemKind",
+    "ReviewOutcome",
+    "ReviewRequest",
+    "ReviewRequestDocument",
+    "ReviewScope",
+    "ReviewSettings",
+    "ReviewStatus",
     "FindingAcknowledgement",
     "FindingSeverity",
     "VerificationFinding",

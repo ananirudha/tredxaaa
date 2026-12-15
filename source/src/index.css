@@ -196,3 +196,31 @@ button.danger:disabled{opacity:.6}
 .modal-note{font-size:11px;color:#5c7282;line-height:1.6;margin:6px 0 4px}
 .sample-note{font-size:10px;color:#9a6919;background:#fff2d8;border-radius:6px;padding:6px 10px;margin-bottom:12px;display:inline-block}
 .activity>span:last-child:empty{display:block}
+/* Human review */
+.review-modal{width:min(520px,100%)}
+.review-options{display:grid;gap:8px;margin:6px 0 12px}
+.review-options label{display:grid!important;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;border:1px solid var(--border);border-radius:8px;padding:10px 12px;cursor:pointer;flex-direction:row!important}
+.review-options label.active{border-color:#087c9c;background:#f1f9fb}
+.review-options input{width:auto;height:auto}
+.review-options span{display:flex;flex-direction:column}.review-options small{font-size:10px;color:#6e8290}.review-options b{font:700 13px Manrope;color:#173248}
+.review-banner{display:flex;gap:12px;align-items:flex-start;background:#fff;border:1px solid var(--border);border-radius:9px;padding:13px 15px;margin-bottom:14px}
+.review-banner.clear{border-color:#bfe0c9;background:#f6fbf7}.review-banner.issues{border-color:#f0d3b0;background:#fffaf3}
+.review-banner>div:nth-child(2){flex:1;min-width:0}.review-banner strong{font-size:11px;color:#173248}.review-banner p{font-size:10px;color:#5c7282;margin-top:3px;white-space:pre-line}
+.review-icon{width:32px;height:32px;border-radius:7px;background:#eef4f8;color:#306aa1;display:grid;place-items:center;flex:none}
+.review-banner.clear .review-icon{background:#eaf5ed;color:#4c855d}.review-banner.issues .review-icon{background:#fff0dc;color:#b87124}
+.review-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.review-items{list-style:none;margin-top:7px;display:grid;gap:4px}.review-items li{display:flex;gap:6px;font-size:10px;color:#3f5868;align-items:flex-start}.review-items li.bad svg{color:#b8543c}.review-items li.ok svg{color:#4c855d}
+.human-review-button small{font-size:9px;color:#6e8290;font-weight:500}
+.queue-row{width:100%;text-align:left;background:none}
+.queue-subhead{font:700 12px Manrope;color:#173248;margin:16px 0 6px}
+.review-task .card-heading{margin:10px 0 12px}
+.review-task>.primary{margin:8px 0}
+.review-doc{border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px}
+.review-doc-head{display:flex;justify-content:space-between;align-items:center;gap:10px}.review-doc-head strong{font-size:11px}.review-doc-head p{font-size:10px;color:#6e8290}
+.review-doc-head button{display:inline-flex;gap:5px;align-items:center}
+.review-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 14px;margin:10px 0}
+.review-fields dt{font-size:9px;color:#6e8290}.review-fields dd{font-size:10px;color:#173248;overflow-wrap:anywhere}.review-fields small{color:#91a0a9}
+.verdict{display:grid;gap:6px;margin-top:8px}.verdict input{font-size:11px}
+.review-finish{display:grid;gap:10px;margin-top:6px}.review-finish textarea{width:100%}
+.verdict input,.review-finish textarea{width:100%;border:1px solid var(--border);border-radius:7px;padding:8px 10px;font:inherit;font-size:11px;background:#fff;color:#173248}
+.review-finish label{display:grid;gap:6px;font-size:10px;color:#5c7282}

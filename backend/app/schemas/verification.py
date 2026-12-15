@@ -27,6 +27,10 @@ class FindingOut(BaseModel):
     evidence: list[EvidenceOut]
     document_ids: list[str]
     acknowledged: bool
+    accepted_note: str | None = None
+    accepted_in_review: str | None = Field(
+        default=None, description="Reference of the human review that accepted this result, if any."
+    )
 
 
 class RunOut(BaseModel):

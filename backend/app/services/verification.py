@@ -84,12 +84,14 @@ def verify_shipment(
     results = run_checks(
         inputs, {"hs_code": shipment.hs_code, "port_of_discharge": shipment.port_of_discharge}
     )
-    acknowledged = set(
-        db.scalars(
-            select(FindingAcknowledgement.fingerprint).where(
-                FindingAcknowledgement.shipment_id == shipment.id
-            )
-        )
+    # fingerprint -> accepted in a human review? Importer acceptances only clear "needs a check";
+    # a mismatch is cleared only by the C&F reviewer in a paid review.
+    acknowledged = dict(
+        db.execute(
+            select(
+                FindingAcknowledgement.fingerprint, FindingAcknowledgement.review_request_id.is_not(None)
+            ).where(FindingAcknowledgement.shipment_id == shipment.id)
+        ).all()
     )
     previous = latest_run(db, shipment.id)
 
@@ -106,7 +108,10 @@ def verify_shipment(
     per_doc: dict[str, list[tuple[FindingSeverity, bool]]] = {}
     for position, result in enumerate(results):
         fingerprint = result.fingerprint()
-        is_ack = result.severity == FindingSeverity.NEEDS_REVIEW and fingerprint in acknowledged
+        is_ack = fingerprint in acknowledged and (
+            result.severity == FindingSeverity.NEEDS_REVIEW
+            or (result.severity == FindingSeverity.MISMATCH and acknowledged[fingerprint])
+        )
         counts["ACKNOWLEDGED" if is_ack else result.severity] += 1
         run.findings.append(
             VerificationFinding(
@@ -165,7 +170,7 @@ def verify_shipment(
 def _document_status(doc: Document, results: list[tuple[FindingSeverity, bool]]) -> VerificationStatus:
     if doc.processing_status != ProcessingStatus.PROCESSED:
         return VerificationStatus.NOT_VERIFIED
-    if any(sev == FindingSeverity.MISMATCH for sev, _ in results):
+    if any(sev == FindingSeverity.MISMATCH and not ack for sev, ack in results):
         return VerificationStatus.MISMATCH_DETECTED
     if any(sev == FindingSeverity.NEEDS_REVIEW and not ack for sev, ack in results):
         return VerificationStatus.NEEDS_REVIEW
@@ -232,9 +237,19 @@ def reverify(db: Session, shipment_id: uuid.UUID, trigger: str, user_id: uuid.UU
 # ---------- API helpers ----------
 
 
-def run_out(run: VerificationRun | None) -> dict:
+def run_out(run: VerificationRun | None, db: Session | None = None) -> dict:
     if run is None:
         return {"run": None, "findings": []}
+    accepted: dict[str, tuple[str, str | None]] = {}
+    if db is not None:
+        from app.models import ReviewRequest
+
+        for fp, note, ref in db.execute(
+            select(FindingAcknowledgement.fingerprint, FindingAcknowledgement.note, ReviewRequest.reference)
+            .outerjoin(ReviewRequest, ReviewRequest.id == FindingAcknowledgement.review_request_id)
+            .where(FindingAcknowledgement.shipment_id == run.shipment_id)
+        ):
+            accepted[fp] = (note, ref)
     return {
         "run": {
             "id": run.id,
@@ -254,6 +269,12 @@ def run_out(run: VerificationRun | None) -> dict:
                 "evidence": f.evidence,
                 "document_ids": f.document_ids,
                 "acknowledged": f.acknowledged,
+                "accepted_note": accepted[f.fingerprint][0]
+                if f.acknowledged and f.fingerprint in accepted
+                else None,
+                "accepted_in_review": accepted[f.fingerprint][1]
+                if f.acknowledged and f.fingerprint in accepted
+                else None,
             }
             for f in run.findings
         ],
@@ -264,7 +285,7 @@ def get_for_shipment(db: Session, principal: Principal, shipment_id: uuid.UUID) 
     from app.services import shipments as shipment_service
 
     shipment = shipment_service.get_owned(db, principal, shipment_id)
-    return run_out(latest_run(db, shipment.id))
+    return run_out(latest_run(db, shipment.id), db)
 
 
 def run_manually(db: Session, principal: Principal, shipment_id: uuid.UUID) -> dict:
@@ -272,7 +293,7 @@ def run_manually(db: Session, principal: Principal, shipment_id: uuid.UUID) -> d
 
     shipment = shipment_service.get_owned(db, principal, shipment_id)
     shipment_service._ensure_editable(shipment)
-    return run_out(verify_shipment(db, shipment, "manual", principal.user.id))
+    return run_out(verify_shipment(db, shipment, "manual", principal.user.id), db)
 
 
 def acknowledge(
@@ -342,4 +363,4 @@ def acknowledge(
         target_id=shipment.id,
     )
     db.flush()
-    return run_out(verify_shipment(db, shipment, "acknowledgement", principal.user.id))
+    return run_out(verify_shipment(db, shipment, "acknowledgement", principal.user.id), db)
