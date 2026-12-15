@@ -25,6 +25,7 @@ _PAGE_BY_PREFIX = {
     "clearance": "Clearance",
     "order": "Orders",
     "import_request": "Requests",
+    "message": "Messages",
 }
 
 

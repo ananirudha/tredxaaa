@@ -4,7 +4,9 @@ import { GlobalSearch } from "./GlobalSearch";
 import type { SearchResult } from "../lib/notifications";
 import type { Role } from "../types";
 
-export function Header({ role, userName, photo, onMenu, onOpenSettings, onSignOut, unread, onOpenNotifications, onOpenResult }: {
+export function Header({ role, userName, photo, onMenu, onOpenSettings, onSignOut, unread, onOpenNotifications, onOpenResult, onOpenMessages, unreadMessages }: {
+  onOpenMessages: () => void;
+  unreadMessages: number | null;
   role: Role;
   unread: number | null;
   onOpenNotifications: () => void;
@@ -37,7 +39,7 @@ export function Header({ role, userName, photo, onMenu, onOpenSettings, onSignOu
     <button className="mobile-menu" onClick={onMenu}><Icon name="grid"/></button>
     {importer ? <GlobalSearch onOpen={onOpenResult}/> : <div className="searchbox"><Icon name="search" size={17}/><input placeholder="Search shipments, orders, documents..."/><kbd>⌘ K</kbd></div>}
     <div className="top-actions">
-      <button className="icon-button" aria-label="Messages"><Icon name="chat"/>{!importer && <span className="tiny-dot"/>}</button>
+      <button className="icon-button" aria-label={unreadMessages ? `Messages, ${unreadMessages} unread` : "Messages"} onClick={() => { if (unreadMessages !== null) onOpenMessages(); }}><Icon name="chat"/>{(unreadMessages === null ? !importer : unreadMessages > 0) && <span className="tiny-dot"/>}</button>
       <button className="icon-button" aria-label={importer && unread ? `Notifications, ${unread} unread` : "Notifications"} onClick={() => { if (importer) onOpenNotifications(); }}><Icon name="bell"/>{(!importer || Boolean(unread)) && <span className="tiny-dot"/>}</button>
       <div className="profile-wrap" ref={menuRef}>
         <button className="profile profile-trigger" type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
