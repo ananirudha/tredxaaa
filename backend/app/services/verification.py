@@ -161,6 +161,9 @@ def verify_shipment(
             shipment_id=shipment.id,
             target_type="shipment",
             target_id=shipment.id,
+            notify=("HIGH", "Document mismatch found")
+            if counts["MISMATCH"] > (previous.summary.get("MISMATCH", 0) if previous else 0)
+            else None,
             details=counts,
         )
     db.commit()

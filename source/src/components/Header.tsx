@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
+import { GlobalSearch } from "./GlobalSearch";
+import type { SearchResult } from "../lib/notifications";
 import type { Role } from "../types";
 
-export function Header({ role, userName, photo, onMenu, onOpenSettings, onSignOut }: {
+export function Header({ role, userName, photo, onMenu, onOpenSettings, onSignOut, unread, onOpenNotifications, onOpenResult }: {
   role: Role;
+  unread: number | null;
+  onOpenNotifications: () => void;
+  onOpenResult: (result: SearchResult) => void;
   userName: string;
   photo: string;
   onMenu: () => void;
@@ -11,6 +16,7 @@ export function Header({ role, userName, photo, onMenu, onOpenSettings, onSignOu
   onSignOut: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const importer = role === "Importer";
   const menuRef = useRef<HTMLDivElement>(null);
   const initials = userName.split(" ").filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "TX";
 
@@ -29,10 +35,10 @@ export function Header({ role, userName, photo, onMenu, onOpenSettings, onSignOu
 
   return <header className="topbar">
     <button className="mobile-menu" onClick={onMenu}><Icon name="grid"/></button>
-    <div className="searchbox"><Icon name="search" size={17}/><input placeholder="Search shipments, orders, documents..."/><kbd>⌘ K</kbd></div>
+    {importer ? <GlobalSearch onOpen={onOpenResult}/> : <div className="searchbox"><Icon name="search" size={17}/><input placeholder="Search shipments, orders, documents..."/><kbd>⌘ K</kbd></div>}
     <div className="top-actions">
-      <button className="icon-button"><Icon name="chat"/><span className="tiny-dot"/></button>
-      <button className="icon-button"><Icon name="bell"/><span className="tiny-dot"/></button>
+      <button className="icon-button" aria-label="Messages"><Icon name="chat"/>{!importer && <span className="tiny-dot"/>}</button>
+      <button className="icon-button" aria-label={importer && unread ? `Notifications, ${unread} unread` : "Notifications"} onClick={() => { if (importer) onOpenNotifications(); }}><Icon name="bell"/>{(!importer || Boolean(unread)) && <span className="tiny-dot"/>}</button>
       <div className="profile-wrap" ref={menuRef}>
         <button className="profile profile-trigger" type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
           {photo ? <img className="avatar profile-photo" src={photo} alt="Profile"/> : <div className="avatar">{initials}</div>}<div><strong>{userName}</strong><span>{role}</span></div>
