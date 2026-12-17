@@ -29,6 +29,11 @@ export function RegistrationFlow({ initialRole, onComplete }: { initialRole: Bus
   const [payment, setPayment] = useState("bKash");
   const [paymentState, setPaymentState] = useState<"idle" | "processing" | "success" | "failed">("idle");
   const [successModal,setSuccessModal]=useState(false);
+  const [verificationEmail,setVerificationEmail]=useState("");
+  const [verificationOtp,setVerificationOtp]=useState("");
+  const [otpSent,setOtpSent]=useState(false);
+  const [emailVerified,setEmailVerified]=useState(false);
+  const [verificationError,setVerificationError]=useState("");
   useEffect(()=>{ if(step===8) setSuccessModal(true); },[step]);
   const steps = ["Account Type", "Personal", "Business", "Legal", "Documents", "Review", "Payment", "Confirmation"];
   const next = () => { setError(""); setStep(s => Math.min(8, s + 1)); };
@@ -37,6 +42,27 @@ export function RegistrationFlow({ initialRole, onComplete }: { initialRole: Bus
     window.setTimeout(() => setPaymentState("success"), 700);
   };
   const legalTitle = role === "Importer" ? "IRC number" : role === "Exporter" ? "ERC number" : "C&F Agent Licence number";
+  if (!emailVerified) return <div className="tx-registration tx-email-verification">
+    <header className="tx-reg-header"><div className="logo"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></div><span>Email verification</span></header>
+    <main className="tx-email-verification-main">
+      <div className="tx-email-verification-card">
+        <span className="tx-pending-kicker">VERIFY YOUR EMAIL</span>
+        <h1>{otpSent ? "Enter your verification code" : "Confirm your email address"}</h1>
+        <p>{otpSent ? `A 6-digit verification code was sent to ${verificationEmail}.` : "We will send a 6-digit verification code to continue registration."}</p>
+        {!otpSent ? <form onSubmit={(event)=>{event.preventDefault();if(!verificationEmail.trim()){setVerificationError("Enter an email address.");return;}setVerificationError("");setOtpSent(true);}}>
+          <Field label="Email address" required><input type="email" required value={verificationEmail} onChange={event=>setVerificationEmail(event.target.value)} placeholder="name@company.com"/></Field>
+          {verificationError&&<p className="tx-error">{verificationError}</p>}
+          <button className="tx-primary" type="submit">Send verification code</button>
+        </form> : <form onSubmit={(event)=>event.preventDefault()}>
+          <Field label="One-time code" required><input inputMode="numeric" maxLength={6} value={verificationOtp} onChange={event=>setVerificationOtp(event.target.value.replace(/\D/g,""))} placeholder="123456"/></Field>
+          {verificationError&&<p className="tx-error">{verificationError}</p>}
+          <button className="tx-primary" type="button" onClick={()=>{if(verificationOtp==="123456"){setVerificationError("");setEmailVerified(true);}else setVerificationError("Invalid mock OTP. Use 123456 for this prototype.");}}>Verify and continue</button>
+          <button className="tx-secondary" type="button" onClick={()=>{setOtpSent(false);setVerificationOtp("");setVerificationError("");}}>Change email</button>
+        </form>}
+        <small>Frontend demonstration: use 123456 as the mock OTP.</small>
+      </div>
+    </main>
+  </div>;
   return <div className="tx-registration">
     <header className="tx-reg-header"><div className="logo"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></div><span>Business registration</span></header>
     <div className="tx-stepper">{steps.map((label,i)=><div key={label} className={i+1===step?"active":i+1<step?"done":""}><b>{i+1}</b><span>{label}</span></div>)}</div>
@@ -141,7 +167,7 @@ export function AdminDashboard() {
     ["TRX-1038","Bengal Export House","Exporter","Under Review"],
     ["TRX-1031","Eastern C&F Services","C&F Agent","Additional Information"],
   ]);
-  const update=(index:number,status:string)=>{setRows(r=>r.map((row,i)=>i===index?[...row.slice(0,3),status]:row));const mockStatus=status==="Approved"?"APPROVED":status==="Rejected"?"REJECTED":status==="Additional Information"?"ADDITIONAL_INFORMATION":status;localStorage.setItem("tradexa-verification-status",mockStatus);localStorage.setItem("tradexa-verification-timestamp",new Date().toISOString());if(status==="Approved"){setApprovalEmail(true);localStorage.setItem("tradexa-mock-otp","123456");}};
+  const update=(index:number,status:string)=>{setRows(r=>r.map((row,i)=>i===index?[...row.slice(0,3),status]:row));const mockStatus=status==="Approved"?"APPROVED":status==="Rejected"?"REJECTED":status==="Additional Information"?"ADDITIONAL_INFORMATION":status;localStorage.setItem("tradexa-verification-status",mockStatus);localStorage.setItem("tradexa-verification-timestamp",new Date().toISOString());window.dispatchEvent(new Event("tradexa-verification-changed"));if(status==="Approved"){setApprovalEmail(true);localStorage.setItem("tradexa-mock-otp","123456");}};
   return <div className="tx-page tx-admin"><PageHead eyebrow="ADMINISTRATION" title="Tradexa verification operations" sub="Mock application review workspace"/><div className="tx-overview-cards">{cards.map(([label,value])=><article className="tx-card" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div><section className="tx-card"><div className="tx-admin-tabs">{["Pending Applications","Importers","Exporters","C&F Agents"].map(t=><button className={selected===t?"active":""} onClick={()=>setSelected(t)} key={t}>{t}</button>)}</div><div className="tx-table"><div className="tx-table-row head"><b>Application</b><b>Business</b><b>Type</b><b>Status</b><b>Actions</b></div>{rows.map((row,i)=><div className="tx-table-row" key={row[0]}><span>{row[0]}</span><span>{row[1]}</span><span>{row[2]}</span><span>{row[3]}</span><div><button onClick={()=>update(i,"Approved")}>Approve Application</button><button onClick={()=>update(i,"Rejected")}>Reject Application</button><button onClick={()=>update(i,"Additional Information")}>Request Additional Information</button></div></div>)}</div></section>{approvalEmail&&<section className="tx-card tx-email-preview"><h3>Mock approval email generated</h3><p><b>Subject:</b> Your Tradexa Business Account Has Been Verified!</p><p>Congratulations! Your business registration has been successfully verified. Temporary Password: <b>12345678</b>. For security reasons, change this temporary password immediately after first login.</p><small>This is a frontend simulation; no email was sent.</small></section>}</div>;
 }
 
