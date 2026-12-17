@@ -62,6 +62,7 @@ const icons: Record<string, React.ReactNode> = {
   shield: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></>,
   bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></>,
   settings: <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21H9.6v-.09A1.7 1.7 0 0 0 8.55 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.6-1H3v-4h.09A1.7 1.7 0 0 0 4.6 8.55a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6V3h4v.09A1.7 1.7 0 0 0 15.45 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.15.6.6 1.06 1.2 1.3H21v4h-.09A1.7 1.7 0 0 0 19.4 15Z"/></>,
+  logout: <><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/><path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,
   arrow: <path d="m9 18 6-6-6-6"/>,
   more: <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>,
@@ -171,7 +172,7 @@ function Header({ role, userName, photo, onMenu, onNavigate }: { role: Role; use
   </header>;
 }
 
-function Sidebar({ role, page, setPage, open, close }: { role: Role; page: Page; setPage: (p: Page) => void; open: boolean; close: () => void }) {
+function Sidebar({ role, page, setPage, open, close, onLogout }: { role: Role; page: Page; setPage: (p: Page) => void; open: boolean; close: () => void; onLogout: () => void }) {
   return <aside className={`sidebar ${open ? "open" : ""}`}>
     <button className="logo" onClick={() => setPage("Overview")}><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></button>
     <div className="workspace-label"><span>WORKSPACE</span><strong>{role}</strong></div>
@@ -181,6 +182,7 @@ function Sidebar({ role, page, setPage, open, close }: { role: Role; page: Page;
     <div className="sidebar-bottom">
       <button className={page === "Notifications" ? "active" : ""} onClick={() => { setPage("Notifications"); close(); }}><Icon name="bell"/><span>Notifications</span><em>5</em></button>
       <button className={page === "Settings" ? "active" : ""} onClick={() => { setPage("Settings"); close(); }}><Icon name="settings"/><span>Settings</span></button>
+      <button className="sidebar-logout" onClick={onLogout}><Icon name="logout"/><span>Log out</span></button>
       <div className="help-card"><span><Icon name="sparkle" size={15}/></span><strong>Need assistance?</strong><p>Our trade experts are here to help.</p><button>Visit Help Center</button></div>
     </div>
   </aside>;
@@ -190,10 +192,11 @@ function PageTitle({ eyebrow, title, sub, action }: { eyebrow?: string; title: s
   return <div className="page-title"><div>{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1><p>{sub}</p></div>{action}</div>;
 }
 
-function Overview({ role, userName, go }: { role: Role; userName: string; go: (p: Page) => void }) {
+function Overview({ role, userName, go, verificationPending }: { role: Role; userName: string; go: (p: Page) => void; verificationPending?: boolean }) {
   const [showRequest, setShowRequest] = useState(false);
   return <>
     <PageTitle title="Greetings!" sub={role === "Importer" ? "Here’s what’s happening with your international trade operations." : `Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{role === "Importer" ? "New import request" : role === "Exporter" ? "Add product" : role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
+    {verificationPending && <section className="dashboard-verification-notice" role="status"><div><strong>Your business application is under verification</strong><p>Registration and payment are complete. Our team is reviewing your application and may take up to 24 hours.</p></div><span>24-hour review</span></section>}
     <section className="stats-grid">
       {statsByRole[role].map(([label, value, note, icon], i) => <article className="stat-card" key={label}><div className={`stat-icon c${i}`}><Icon name={icon}/></div><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div>{i === 2 && role === "Importer" && <div className="mini-ring">87</div>}</article>)}
     </section>
@@ -446,6 +449,35 @@ function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
   </div>;
 }
 
+function PublicInfoPage({ page }: { page: "about" | "contact" }) {
+  const isAbout = page === "about";
+  return <div className="auth-page public-info-page">
+    <header className="auth-nav">
+      <a className="logo auth-logo" href="/" aria-label="Tradexa home"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></a>
+      <div><a href="/about">About Us</a><a href="/contact">Contact</a></div>
+      <a className="auth-nav-action" href="/">Sign in</a>
+    </header>
+    <main className="public-info-content">
+      <section>
+        <div className="public-info-kicker">{isAbout ? "ABOUT TRADexa" : "CONTACT TRADexa"}</div>
+        <h1>{isAbout ? "Trade with more clarity." : "Let’s move trade forward."}</h1>
+        <p>{isAbout
+          ? "Tradexa brings importers, exporters, C&F agents, documents, compliance, and shipment tracking into one connected workspace built for Bangladesh trade."
+          : "Have a question about Tradexa, account access, or a trade workflow? Our team is ready to help."}</p>
+        {isAbout ? <div className="public-info-grid">
+          <article><strong>Connected operations</strong><p>Manage partners, documents, customs clearance, and shipments from one platform.</p></article>
+          <article><strong>AI-assisted checks</strong><p>Get faster document reviews and clearer visibility across trade processes.</p></article>
+          <article><strong>Built for Bangladesh</strong><p>Purpose-built workflows for importers, exporters, and C&F professionals.</p></article>
+        </div> : <div className="contact-details">
+          <div><span>General enquiries</span><a href="mailto:support@tradexa.com">support@tradexa.com</a></div>
+          <div><span>Business support</span><a href="mailto:business@tradexa.com">business@tradexa.com</a></div>
+        </div>}
+        <a className="public-info-back" href="/">← Back to Tradexa</a>
+      </section>
+    </main>
+  </div>;
+}
+
 function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (name: string, role: Role, email: string) => void; onRegister: (role: BusinessRole) => void; onDeveloperLogin: (name: string, email: string) => void }) {
   const [mode, setMode] = useState<"login" | "register" | "otp">("login");
   const [showIntro, setShowIntro] = useState(true);
@@ -477,10 +509,6 @@ function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (n
     const savedRole = localStorage.getItem("tradexa-role") as Role | null;
     const role = mode === "register" ? accountRole : savedRole || "Importer";
     const status = localStorage.getItem("tradexa-verification-status");
-    if (status === "PENDING_VERIFICATION" && savedRole !== "Administrator" && savedRole !== "Developer") {
-      setLoginStatusMessage("Your account is pending verification. Please wait for approval.");
-      return;
-    }
     if (status === "REJECTED" && savedRole !== "Administrator" && savedRole !== "Developer") {
       setLoginStatusMessage("Your application was rejected. Please contact Tradexa support.");
       return;
@@ -558,7 +586,7 @@ function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (n
     </div>}
     <header className="auth-nav">
       <button className="logo auth-logo"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></button>
-      <div><a href="#platform">Platform</a><a href="#solutions">Solutions</a><a href="#security">Security</a><a href="#contact">Contact</a></div>
+      <div><a href="/about">About Us</a><a href="/contact">Contact</a></div>
       <button className="auth-nav-action" onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create account" : "Sign in"}</button>
     </header>
     <main className="auth-content">
@@ -716,15 +744,39 @@ export default function App() {
       localStorage.setItem('tradexa-role', 'Developer')
     }).catch(() => undefined)
   }, [])
-  if (pendingVerification && role !== "Administrator" && role !== "Developer") return <PendingVerification role={(localStorage.getItem("tradexa-role") as BusinessRole)||"Importer"} email={localStorage.getItem("tradexa-user-email")||""} onLogin={()=>setPendingVerification(false)}/>;
-  if (registrationRole) return <RegistrationFlow initialRole={registrationRole} onComplete={(completedRole) => { setRole(completedRole); setRegistrationRole(null); setPendingVerification(true); }}/>;
+  useEffect(() => {
+    const syncVerification = () => setPendingVerification(localStorage.getItem("tradexa-verification-status") === "PENDING_VERIFICATION");
+    window.addEventListener("tradexa-verification-changed", syncVerification);
+    return () => window.removeEventListener("tradexa-verification-changed", syncVerification);
+  }, [])
+  const publicPage = window.location.pathname === "/about" ? "about" : window.location.pathname === "/contact" ? "contact" : null;
+  if (publicPage) return <PublicInfoPage page={publicPage}/>;
+  if (registrationRole) return <RegistrationFlow initialRole={registrationRole} onComplete={(completedRole) => { setRole(completedRole); setRegistrationRole(null); setPendingVerification(true); setAuthenticated(true); localStorage.setItem("tradexa-verification-status","PENDING_VERIFICATION"); }}/>;
   if (changePasswordRequired) return <ChangePassword onComplete={()=>{setChangePasswordRequired(false);setAuthenticated(true);setPage("Overview");}}/>;
   if (!authenticated) return <AuthPage onContinue={(name, selectedRole, accountEmail) => { setUserName(name); setRole(selectedRole); setEmail(accountEmail); setAuthenticated(true); }} onRegister={(selectedRole) => setRegistrationRole(selectedRole)} onDeveloperLogin={(name, developerEmail)=>{setUserName(name);setEmail(developerEmail);setRole('Developer');setAuthenticated(true);setPendingVerification(false);localStorage.setItem('tradexa-user-name',name);localStorage.setItem('tradexa-user-email',developerEmail);localStorage.setItem('tradexa-role','Developer')}}/>;
-  return <div className="app-shell">
-    <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)}/>
+  const verificationLocked = pendingVerification && role !== "Administrator" && role !== "Developer";
+  return <div className={`app-shell${verificationLocked ? " verification-lock-active" : ""}`}>
+    {verificationLocked && <div className="verification-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="verification-lock-title">
+      <div className="verification-lock-dialog">
+        <span className="verification-lock-icon"><Icon name="shield" size={28}/></span>
+        <span className="verification-lock-kicker">ACCOUNT UNDER REVIEW</span>
+        <h2 id="verification-lock-title">Verification in progress</h2>
+        <p>Your account and submitted business documents are currently under verification. This process may take up to 24 hours.</p>
+        <div className="verification-lock-note">Dashboard access is temporarily locked until verification is completed.</div>
+      </div>
+    </div>}
+    <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)} onLogout={async () => {
+      if (role === "Developer") {
+        await fetch("/__tradexa_dev/logout", { method: "POST" }).catch(() => undefined);
+      }
+      setAuthenticated(false);
+      setPendingVerification(false);
+      setPage("Overview");
+      setMenu(false);
+    }}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
     <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={setPage}/><main>
-      {page === "Overview" && <Overview role={role} userName={userName} go={setPage}/>}
+      {page === "Overview" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && role !== "Administrator" && role !== "Developer"}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
       {page === "Documents" && <Documents/>}
