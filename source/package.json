@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "seed:dev-account": "node scripts/seed-dev-account.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "format": "oxfmt"

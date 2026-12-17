@@ -18,6 +18,23 @@ Run `pnpm build` from `source/`.
 
 Authentication and payment are prototype simulations. Production use requires secure backend services.
 
+## Verification workflow prototype
+
+The frontend-only registration verification flow uses browser `localStorage` for mock application and account-status state. Status values include `PENDING_VERIFICATION`, `APPROVED`, `REJECTED`, and `VERIFIED`. The admin mock can approve or reject an application and generate a mock approval notification; approved users can enter mock OTP `123456` to change the browser state to `VERIFIED`.
+
+This is demonstration code only: OTP values are visible to the browser, email is not sent, and frontend redirects/local-storage checks are not security boundaries. Production deployment requires a backend, persistent database, secure hashed OTP storage and expiry/one-time-use controls, rate limiting, email delivery, server-side authorization, and protected APIs/routes.
+
+## Development-only developer account
+
+The Vite development server can seed and authenticate a dedicated `DEVELOPER` account. Set `TRADexa_DEV_PASSWORD` to the desired development password and run `npm run seed:dev-account` from `source/`. The account file is written under ignored `source/.dev/` with a salted scrypt password hash; it is not a database and should not be deployed.
+
+The provided development account is:
+- Email: `developer@tradexa.local`
+- Name: `Tradexa Developer`
+- Role/status: `DEVELOPER` / `VERIFIED`
+
+Do not commit `.dev/` or expose `TRADexa_DEV_PASSWORD` through `VITE_` variables. The Vite middleware is attached only to `vite` development serving and is unavailable in production builds/previews. Ordinary registration cannot assign `DEVELOPER`.
+
 ## Google sign-in scaffold
 Copy `source/.env.example` to `source/.env.local` and set `VITE_GOOGLE_CLIENT_ID` to the Google OAuth web client ID. The Google button posts the returned identity credential as JSON (`{ "credential": "..." }`) to `VITE_GOOGLE_AUTH_ENDPOINT` (default: `/api/auth/google`). The API must verify the Google credential server-side and return `{ "name": "...", "email": "...", "role": "Importer" }` with a supported role. Until that API and OAuth client are configured, Google sign-in is unavailable.
 
