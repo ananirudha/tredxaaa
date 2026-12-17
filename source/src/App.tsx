@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, PasswordLogin, PendingVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
 
-type Role = "Importer" | "Exporter" | "C&F Agent" | "Administrator";
-type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Compliance" | "Settings";
+type Role = "Importer" | "Exporter" | "C&F Agent" | "Administrator" | "Developer";
+type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Admin" | "Verification Status";
 
 type GoogleIdentityResponse = { credential?: string };
 type GoogleIdentityClient = {
@@ -98,6 +99,8 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Clearance Management", page: "Clearance", icon: "shield" },
     { label: "Shipment Tracking", page: "Shipments", icon: "truck" }, { label: "Messages", page: "Messages", icon: "chat" },
     { label: "Compliance AI", page: "Compliance", icon: "shield" },
+    { label: "Business Verification", page: "Business Verification", icon: "shield" },
+    { label: "Annual Renewal", page: "Renewal", icon: "file" },
   ],
   Exporter: [
     { label: "Overview", page: "Overview", icon: "grid" }, { label: "My Products", page: "Orders", icon: "box" },
@@ -106,18 +109,31 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Find C&F Agents", page: "Agents", icon: "users" }, { label: "C&F Coordination", page: "Clearance", icon: "shield" },
     { label: "Shipment Tracking", page: "Shipments", icon: "truck" },
     { label: "Messages", page: "Messages", icon: "chat" },
+    { label: "Business Verification", page: "Business Verification", icon: "shield" },
+    { label: "Annual Renewal", page: "Renewal", icon: "file" },
   ],
   "C&F Agent": [
     { label: "Overview", page: "Overview", icon: "grid" }, { label: "My Assignments", page: "Orders", icon: "box" },
     { label: "Clearance Management", page: "Clearance", icon: "shield" }, { label: "Document Review", page: "Documents", icon: "file" },
     { label: "Client Management", page: "Marketplace", icon: "users" }, { label: "Shipment Tracking", page: "Shipments", icon: "truck" },
     { label: "Messages", page: "Messages", icon: "chat" },
+    { label: "Business Verification", page: "Business Verification", icon: "shield" },
+    { label: "Annual Renewal", page: "Renewal", icon: "file" },
   ],
   Administrator: [
     { label: "Overview", page: "Overview", icon: "grid" }, { label: "User Management", page: "Marketplace", icon: "users" },
     { label: "Business Verification", page: "Documents", icon: "shield" }, { label: "Trade Monitoring", page: "Orders", icon: "box" },
     { label: "Reports & Analytics", page: "Shipments", icon: "truck" }, { label: "AI System Monitoring", page: "Compliance", icon: "sparkle" },
     { label: "Audit Logs", page: "Messages", icon: "file" },
+    { label: "Application Admin", page: "Admin", icon: "shield" },
+  ],
+  Developer: [
+    { label: "Overview", page: "Overview", icon: "grid" }, { label: "Marketplace", page: "Marketplace", icon: "search" },
+    { label: "C&F Agents", page: "Agents", icon: "users" }, { label: "Orders", page: "Orders", icon: "box" },
+    { label: "Documents", page: "Documents", icon: "file" }, { label: "Clearance", page: "Clearance", icon: "shield" },
+    { label: "Shipments", page: "Shipments", icon: "truck" }, { label: "Messages", page: "Messages", icon: "chat" },
+    { label: "Compliance", page: "Compliance", icon: "shield" }, { label: "Business Verification", page: "Business Verification", icon: "shield" },
+    { label: "Renewal", page: "Renewal", icon: "file" }, { label: "Application Admin", page: "Admin", icon: "shield" },
   ],
 };
 
@@ -131,20 +147,21 @@ const statsByRole: Record<Role, [string, string, string, string][]> = {
   Exporter: [["Active quotations", "18", "6 awaiting reply", "file"], ["Confirmed orders", "9", "+12% this quarter", "box"], ["In transit", "7", "2 arriving soon", "truck"], ["Buyer matches", "34", "11 high compatibility", "users"]],
   "C&F Agent": [["Active assignments", "24", "6 due this week", "box"], ["At customs", "8", "2 need attention", "shield"], ["Documents to review", "13", "5 received today", "file"], ["Clients", "17", "3 new this month", "users"]],
   Administrator: [["Platform users", "2,486", "+8.4% this month", "users"], ["Pending verification", "38", "12 high priority", "shield"], ["Active trades", "624", "$18.2M declared value", "box"], ["AI reviews", "1,204", "96.8% processed", "sparkle"]],
+  Developer: [["Platform users", "2,486", "+8.4% this month", "users"], ["Pending verification", "38", "12 high priority", "shield"], ["Active trades", "624", "$18.2M declared value", "box"], ["AI reviews", "1,204", "96.8% processed", "sparkle"]],
 };
 
 function Badge({ tone = "blue", children }: { tone?: string; children: React.ReactNode }) {
   return <span className={`badge ${tone}`}><span className="badge-dot"/>{children}</span>;
 }
 
-function Header({ role, userName, photo, onMenu }: { role: Role; userName: string; photo: string; onMenu: () => void }) {
+function Header({ role, userName, photo, onMenu, onNavigate }: { role: Role; userName: string; photo: string; onMenu: () => void; onNavigate: (page: Page) => void }) {
   const initials = userName.split(" ").filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "TX";
   return <header className="topbar">
     <button className="mobile-menu" onClick={onMenu}><Icon name="grid"/></button>
     <div className="searchbox"><Icon name="search" size={17}/><input placeholder="Search shipments, orders, documents..."/><kbd>⌘ K</kbd></div>
     <div className="top-actions">
-      <button className="icon-button"><Icon name="chat"/><span className="tiny-dot"/></button>
-      <button className="icon-button"><Icon name="bell"/><span className="tiny-dot"/></button>
+      <button className="icon-button" title="Messages" aria-label="Open messages" onClick={() => onNavigate("Messages")}><Icon name="chat"/><span className="tiny-dot"/></button>
+      <button className="icon-button" title="Notifications" aria-label="Open notifications" onClick={() => onNavigate("Notifications")}><Icon name="bell"/><span className="tiny-dot"/></button>
       <div className="profile-wrap">
         <div className="profile">
           {photo ? <img className="avatar profile-photo" src={photo} alt="Profile"/> : <div className="avatar">{initials}</div>}<div><strong>{userName}</strong><span>{role}</span></div>
@@ -162,7 +179,7 @@ function Sidebar({ role, page, setPage, open, close }: { role: Role; page: Page;
       {roleNavigation[role].map((item, i) => <button key={i} className={page === item.page ? "active" : ""} onClick={() => { setPage(item.page); close(); }}><Icon name={item.icon}/><span>{item.label}</span>{item.label === "Messages" && <em>3</em>}</button>)}
     </nav>
     <div className="sidebar-bottom">
-      <button><Icon name="bell"/><span>Notifications</span><em>5</em></button>
+      <button className={page === "Notifications" ? "active" : ""} onClick={() => { setPage("Notifications"); close(); }}><Icon name="bell"/><span>Notifications</span><em>5</em></button>
       <button className={page === "Settings" ? "active" : ""} onClick={() => { setPage("Settings"); close(); }}><Icon name="settings"/><span>Settings</span></button>
       <div className="help-card"><span><Icon name="sparkle" size={15}/></span><strong>Need assistance?</strong><p>Our trade experts are here to help.</p><button>Visit Help Center</button></div>
     </div>
@@ -175,9 +192,8 @@ function PageTitle({ eyebrow, title, sub, action }: { eyebrow?: string; title: s
 
 function Overview({ role, userName, go }: { role: Role; userName: string; go: (p: Page) => void }) {
   const [showRequest, setShowRequest] = useState(false);
-  const firstName = userName.split(" ")[0] || "there";
   return <>
-    <PageTitle title={`Good morning, ${firstName}`} sub={role === "Importer" ? "Here’s what’s happening with your international trade operations." : `Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{role === "Importer" ? "New import request" : role === "Exporter" ? "Add product" : role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
+    <PageTitle title="Greetings!" sub={role === "Importer" ? "Here’s what’s happening with your international trade operations." : `Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{role === "Importer" ? "New import request" : role === "Exporter" ? "Add product" : role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
     <section className="stats-grid">
       {statsByRole[role].map(([label, value, note, icon], i) => <article className="stat-card" key={label}><div className={`stat-icon c${i}`}><Icon name={icon}/></div><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div>{i === 2 && role === "Importer" && <div className="mini-ring">87</div>}</article>)}
     </section>
@@ -330,12 +346,30 @@ function Agents({ go }: { go: (p: Page) => void }) {
   </>;
 }
 
+function Notifications({ go }: { go: (p: Page) => void }) {
+  const [read,setRead]=useState<string[]>([]);
+  const items=[
+    ["document","Commercial Invoice requires review","Order TRX-24018 · AI Verification","12 min ago"],
+    ["shipment","Shipment departed Singapore","TRK-MSLU-893442 · Ocean Network Express","2 hours ago"],
+    ["quote","Quotation received","Import Request IR-1039 · Raw cotton","Yesterday"],
+    ["agent","Eastern C&F accepted your assignment","Order TRX-23974 · Chattogram Port","Yesterday"],
+  ];
+  const unread=items.filter(([,title])=>!read.includes(title)).length;
+  return <>
+    <PageTitle eyebrow="ACTIVITY" title="Notifications" sub={`${unread} unread notification${unread===1?"":"s"}`} action={<button className="secondary" onClick={()=>setRead(items.map(([,title])=>title))}>Mark all as read</button>}/>
+    <section className="panel notifications-panel">{items.map(([kind,title,detail,time])=>{const isRead=read.includes(title);return <button className={`notification-row ${isRead?"read":""}`} key={title} onClick={()=>{setRead(r=>r.includes(title)?r:[...r,title]);if(kind==="document")go("Documents");}}><span className={`activity-icon ${kind==="document"?"amber":kind==="shipment"?"blue":kind==="quote"?"green":"purple"}`}><Icon name={kind==="shipment"?"truck":kind==="quote"?"file":kind==="agent"?"users":"alert"}/></span><div><strong>{title}</strong><p>{detail}</p></div><time>{time}</time>{!isRead&&<i/>}</button>})}</section>
+  </>;
+}
+
 function Messages() {
+  const [draft,setDraft]=useState("");
+  const [sent,setSent]=useState<{text:string;time:string}[]>([]);
+  const send=()=>{const text=draft.trim();if(!text)return;setSent(v=>[...v,{text,time:"Just now"}]);setDraft("");};
   return <>
     <PageTitle title="Messages" sub="Trade conversations connected to your requests and orders."/>
     <div className="messenger">
       <aside className="conversation-list"><div className="small-search"><Icon name="search"/><input placeholder="Search conversations"/></div>{[["NT","Ningbo Textile Materials","Commercial invoice updated","10:42","2"],["EC","Eastern C&F Associates","We received the corrected file.","09:18",""],["AT","Anatolia Textile Exports","Quotation QT-1044","Yesterday",""],["MS","Maersk Support","Shipment status update","Mon",""]].map((c,i)=><button className={i===0?"active":""} key={c[1]}><div className="avatar">{c[0]}</div><div><strong>{c[1]}</strong><p>{c[2]}</p></div><span>{c[3]}{c[4]&&<em>{c[4]}</em>}</span></button>)}</aside>
-      <section className="chat-window"><div className="chat-head"><div className="avatar">NT</div><div><strong>Ningbo Textile Materials Co.</strong><span><i/> Online · Order TRX-24018</span></div><button><Icon name="more"/></button></div><div className="ai-summary"><Icon name="sparkle" size={16}/><p><strong>AI summary:</strong> The packing list discrepancy was confirmed. Ningbo has shared a corrected Commercial Invoice for review.</p><button>Hide</button></div><div className="messages"><div className="date-line"><span>Today</span></div><div className="bubble theirs"><p>We reviewed the quantity discrepancy with our shipping team. The Commercial Invoice should show 100,000 kg.</p><span>10:31</span></div><div className="bubble mine"><p>Thanks for confirming. Please upload the corrected invoice so our verification can be completed.</p><span>10:35 · Read</span></div><div className="bubble theirs attachment"><span className="file-tile red"><Icon name="file"/></span><div><strong>Commercial-Invoice-v3.pdf</strong><small>PDF · 1.8 MB</small></div><button>↓</button><time>10:42</time></div></div><div className="suggestions"><span><Icon name="sparkle" size={14}/>Suggested replies</span><button>Thank you, we’ll review this now.</button><button>I’ve shared this with our C&F agent.</button></div><div className="message-box"><button>＋</button><input placeholder="Write a message..."/><button className="send">Send</button></div></section>
+      <section className="chat-window"><div className="chat-head"><div className="avatar">NT</div><div><strong>Ningbo Textile Materials Co.</strong><span><i/> Online · Order TRX-24018</span></div><button><Icon name="more"/></button></div><div className="ai-summary"><Icon name="sparkle" size={16}/><p><strong>AI summary:</strong> The packing list discrepancy was confirmed. Ningbo has shared a corrected Commercial Invoice for review.</p><button>Hide</button></div><div className="messages"><div className="date-line"><span>Today</span></div><div className="bubble theirs"><p>We reviewed the quantity discrepancy with our shipping team. The Commercial Invoice should show 100,000 kg.</p><span>10:31</span></div><div className="bubble mine"><p>Thanks for confirming. Please upload the corrected invoice so our verification can be completed.</p><span>10:35 · Read</span></div><div className="bubble theirs attachment"><span className="file-tile red"><Icon name="file"/></span><div><strong>Commercial-Invoice-v3.pdf</strong><small>PDF · 1.8 MB</small></div><button>↓</button><time>10:42</time></div>{sent.map((m,i)=><div className="bubble mine" key={`${m.time}-${i}`}><p>{m.text}</p><span>{m.time}</span></div>)}</div><div className="suggestions"><span><Icon name="sparkle" size={14}/>Suggested replies</span><button onClick={()=>setDraft("Thank you, we’ll review this now.")}>Thank you, we’ll review this now.</button><button onClick={()=>setDraft("I’ve shared this with our C&F agent.")}>I’ve shared this with our C&F agent.</button></div><div className="message-box"><button>＋</button><input value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")send();}} placeholder="Write a message..."/><button className="send" onClick={send}>Send</button></div></section>
       <aside className="business-panel"><div className="company-mark">NT</div><h3>Ningbo Textile Materials Co.</h3><p>Zhejiang, China</p><Badge tone="slate">Profile documents available</Badge><hr/><span className="kicker">RELATED ORDER</span><strong>TRX-24018</strong><p>Raw cotton · USD 182,400</p><button className="secondary full">View order</button><hr/><span className="kicker">SHARED FILES</span><p>8 documents · 2 quotations</p><button className="text-button">View all files <Icon name="arrow" size={13}/></button></aside>
     </div>
   </>;
@@ -352,9 +386,8 @@ function Orders({ role }: { role: Role }) {
 }
 
 function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
-  const [step, setStep] = useState<"email" | "code" | "password" | "done">("email");
+  const [step, setStep] = useState<"email" | "password" | "done">("email");
   const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
@@ -364,16 +397,6 @@ function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
     const savedEmail = localStorage.getItem("tradexa-user-email");
     if (!savedEmail || savedEmail.toLowerCase() !== email.trim().toLowerCase()) {
       setError("We couldn't find an account with that email address.");
-      return;
-    }
-    setError("");
-    setStep("code");
-  };
-
-  const checkCode = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (code !== "123456") {
-      setError("That verification code is incorrect.");
       return;
     }
     setError("");
@@ -405,17 +428,8 @@ function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
         <button className="primary auth-submit" type="submit">Continue <span>→</span></button>
       </form>
     </>}
-    {step === "code" && <>
-      <p>Enter the verification code for {email}.</p>
-      <p className="prototype-notice">Prototype only: no email is sent. Use verification code <strong>123456</strong>.</p>
-      <form onSubmit={checkCode}>
-        <label>Verification code<input inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value)} required/></label>
-        {error && <p className="auth-error" role="alert">{error}</p>}
-        <button className="primary auth-submit" type="submit">Verify code <span>→</span></button>
-      </form>
-    </>}
     {step === "password" && <>
-      <p>Choose a new password for your account.</p>
+      <p>Prototype password reset. Choose a new password for your account.</p>
       <form onSubmit={resetPassword}>
         <PasswordField label="New password" autoComplete="new-password" value={password} onChange={setPassword} minLength={8}/>
         <PasswordField label="Confirm new password" autoComplete="new-password" value={confirmPassword} onChange={setConfirmPassword}/>
@@ -432,8 +446,8 @@ function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
   </div>;
 }
 
-function AuthPage({ onContinue }: { onContinue: (name: string, role: Role, email: string) => void }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (name: string, role: Role, email: string) => void; onRegister: (role: BusinessRole) => void; onDeveloperLogin: (name: string, email: string) => void }) {
+  const [mode, setMode] = useState<"login" | "register" | "otp">("login");
   const [showIntro, setShowIntro] = useState(true);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -445,6 +459,8 @@ function AuthPage({ onContinue }: { onContinue: (name: string, role: Role, email
   const [forgotPassword, setForgotPassword] = useState(false);
   const [googleError, setGoogleError] = useState("");
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [loginError,setLoginError]=useState("");
+  const [loginStatusMessage,setLoginStatusMessage]=useState("");
   useEffect(() => {
     const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 100 : 2200;
     const timer = window.setTimeout(() => setShowIntro(false), duration);
@@ -460,6 +476,20 @@ function AuthPage({ onContinue }: { onContinue: (name: string, role: Role, email
     localStorage.setItem("tradexa-user-email", email);
     const savedRole = localStorage.getItem("tradexa-role") as Role | null;
     const role = mode === "register" ? accountRole : savedRole || "Importer";
+    const status = localStorage.getItem("tradexa-verification-status");
+    if (status === "PENDING_VERIFICATION" && savedRole !== "Administrator" && savedRole !== "Developer") {
+      setLoginStatusMessage("Your account is pending verification. Please wait for approval.");
+      return;
+    }
+    if (status === "REJECTED" && savedRole !== "Administrator" && savedRole !== "Developer") {
+      setLoginStatusMessage("Your application was rejected. Please contact Tradexa support.");
+      return;
+    }
+    if (status === "APPROVED" && savedRole !== "Administrator" && savedRole !== "Developer") {
+      setMode("otp");
+      setLoginStatusMessage("");
+      return;
+    }
     localStorage.setItem("tradexa-role", role);
     onContinue(name, role, email);
   };
@@ -545,21 +575,23 @@ function AuthPage({ onContinue }: { onContinue: (name: string, role: Role, email
       </section>
       <section className="auth-card">
         {!forgotPassword && <div className="auth-tabs"><button className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>Log in</button><button className={mode === "register" ? "active" : ""} onClick={() => setMode("register")}>Register</button></div>}
-        {forgotPassword ? <ForgotPasswordFlow onBack={() => setForgotPassword(false)}/> : mode === "login" ? <>
+        {forgotPassword ? <ForgotPasswordFlow onBack={() => setForgotPassword(false)}/> : mode === "otp" ? <MockOTPVerification email={loginEmail || registerEmail || localStorage.getItem("tradexa-user-email") || ""} onVerified={()=>finishAuthentication()} onBack={()=>setMode("login")}/> : mode === "login" ? <>
           <div className="auth-heading"><span>WELCOME BACK</span><h2>Log in to Tradexa</h2><p>Continue managing your global trade operations.</p></div>
-          <form onSubmit={(event) => { event.preventDefault(); finishAuthentication(); }}>
+          <form onSubmit={async (event) => { event.preventDefault(); setLoginError(""); if (loginEmail.trim().toLowerCase()==="developer@tradexa.local") { try { const response=await fetch('/__tradexa_dev/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:loginEmail,password:loginPassword})}); const data=await response.json(); if(!response.ok){setLoginError(data.error||'Developer login failed.');return;} onDeveloperLogin(data.name,data.email); } catch { setLoginError('Development login service is unavailable.'); } return; } finishAuthentication(); }}>
             <label>Business email<input type="email" placeholder="name@company.com" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} required/></label>
             <PasswordField label="Password" placeholder="Enter your password" autoComplete="current-password" value={loginPassword} onChange={setLoginPassword}/>
             <div className="auth-options"><label><input type="checkbox"/>Keep me signed in</label><button type="button" onClick={() => setForgotPassword(true)}>Forgot password?</button></div>
+            {loginStatusMessage && <p className="auth-error" role="alert">{loginStatusMessage}</p>}
+            {loginError && <p className="auth-error" role="alert">{loginError}</p>}
             <button className="primary auth-submit" type="submit">Log in to workspace <span>→</span></button>
           </form>
           <p className="auth-switch">New to Tradexa? <button onClick={() => setMode("register")}>Create an account</button></p>
         </> : <>
           <div className="auth-heading"><span>GET STARTED</span><h2>Create your Tradexa account</h2><p>Set up your business workspace in a few steps.</p></div>
-          <form onSubmit={(event) => { event.preventDefault(); finishAuthentication(); }}>
+          <form onSubmit={(event) => { event.preventDefault(); const name=`${firstName} ${lastName}`.trim(); localStorage.setItem("tradexa-user-name",name);localStorage.setItem("tradexa-user-email",registerEmail.trim());localStorage.setItem("tradexa-role",accountRole);localStorage.setItem("tradexa-verification-status","PENDING_VERIFICATION");localStorage.setItem("tradexa-registration-timestamp",new Date().toISOString());onRegister(accountRole as BusinessRole); }}>
             <div className="form-row"><label>First name<input placeholder="First name" value={firstName} onChange={(event) => setFirstName(event.target.value)} required/></label><label>Last name<input placeholder="Last name" value={lastName} onChange={(event) => setLastName(event.target.value)} required/></label></div>
             <label>Business email<input type="email" placeholder="name@company.com" value={registerEmail} onChange={(event) => setRegisterEmail(event.target.value)} required/></label>
-            <label>Primary account type<select value={accountRole} onChange={(event) => setAccountRole(event.target.value as Role)}><option>Importer</option><option>Exporter</option><option>C&F Agent</option><option>Administrator</option></select></label>
+            <fieldset className="tx-register-role"><legend>Account type</legend>{(["Importer","Exporter","C&F Agent"] as Role[]).filter(role => role !== "Administrator").map(option => <button type="button" className={accountRole === option ? "selected" : ""} onClick={() => setAccountRole(option)} key={option}>{option}</button>)}</fieldset>
             <PasswordField label="Password" placeholder="Minimum 8 characters" autoComplete="new-password" value={registerPassword} onChange={setRegisterPassword} minLength={8}/>
             <label className="terms"><input type="checkbox" required/><span>I agree to the Terms of Service and Privacy Policy.</span></label>
             <button className="primary auth-submit" type="submit">Create account <span>→</span></button>
@@ -658,6 +690,9 @@ function ProfileSettings({ profile, onSave }: { profile: ProfileDetails; onSave:
 
 export default function App() {
   const [authenticated, setAuthenticated] = useState(false);
+  const [registrationRole, setRegistrationRole] = useState<BusinessRole | null>(null);
+  const [pendingVerification,setPendingVerification]=useState(()=>localStorage.getItem("tradexa-verification-status")==="PENDING_VERIFICATION");
+  const [changePasswordRequired,setChangePasswordRequired]=useState(false);
   const [userName, setUserName] = useState(() => localStorage.getItem("tradexa-user-name") || "Tradexa User");
   const [email, setEmail] = useState(() => localStorage.getItem("tradexa-user-email") || "");
   const [role, setRole] = useState<Role>(() => (localStorage.getItem("tradexa-role") as Role) || "Importer");
@@ -666,11 +701,29 @@ export default function App() {
   const [photo, setPhoto] = useState(() => localStorage.getItem("tradexa-user-photo") || "");
   const [page, setPage] = useState<Page>("Overview");
   const [menu, setMenu] = useState(false);
-  if (!authenticated) return <AuthPage onContinue={(name, selectedRole, accountEmail) => { setUserName(name); setRole(selectedRole); setEmail(accountEmail); setAuthenticated(true); }}/>;
+  useEffect(() => {
+    fetch('/__tradexa_dev/session').then(async response => {
+      if (!response.ok) return
+      const session = await response.json()
+      if (!session.authenticated) return
+      setUserName(session.name)
+      setEmail(session.email)
+      setRole('Developer')
+      setAuthenticated(true)
+      setPendingVerification(false)
+      localStorage.setItem('tradexa-user-name', session.name)
+      localStorage.setItem('tradexa-user-email', session.email)
+      localStorage.setItem('tradexa-role', 'Developer')
+    }).catch(() => undefined)
+  }, [])
+  if (pendingVerification && role !== "Administrator" && role !== "Developer") return <PendingVerification role={(localStorage.getItem("tradexa-role") as BusinessRole)||"Importer"} email={localStorage.getItem("tradexa-user-email")||""} onLogin={()=>setPendingVerification(false)}/>;
+  if (registrationRole) return <RegistrationFlow initialRole={registrationRole} onComplete={(completedRole) => { setRole(completedRole); setRegistrationRole(null); setPendingVerification(true); }}/>;
+  if (changePasswordRequired) return <ChangePassword onComplete={()=>{setChangePasswordRequired(false);setAuthenticated(true);setPage("Overview");}}/>;
+  if (!authenticated) return <AuthPage onContinue={(name, selectedRole, accountEmail) => { setUserName(name); setRole(selectedRole); setEmail(accountEmail); setAuthenticated(true); }} onRegister={(selectedRole) => setRegistrationRole(selectedRole)} onDeveloperLogin={(name, developerEmail)=>{setUserName(name);setEmail(developerEmail);setRole('Developer');setAuthenticated(true);setPendingVerification(false);localStorage.setItem('tradexa-user-name',name);localStorage.setItem('tradexa-user-email',developerEmail);localStorage.setItem('tradexa-role','Developer')}}/>;
   return <div className="app-shell">
     <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
-    <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)}/><main>
+    <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={setPage}/><main>
       {page === "Overview" && <Overview role={role} userName={userName} go={setPage}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
@@ -678,9 +731,14 @@ export default function App() {
       {page === "Shipments" && <Shipments/>}
       {page === "Clearance" && <Clearance/>}
       {page === "Messages" && <Messages/>}
+      {page === "Notifications" && <Notifications go={setPage}/>}
       {page === "Compliance" && <Compliance/>}
       {page === "Orders" && <Orders role={role}/>}
       {page === "Settings" && <ProfileSettings profile={{ name: userName, email, phone, company, role, photo }} onSave={(updatedProfile) => { setUserName(updatedProfile.name); setEmail(updatedProfile.email); setPhone(updatedProfile.phone); setCompany(updatedProfile.company); setRole(updatedProfile.role); setPhoto(updatedProfile.photo); }}/>}
+      {page === "Business Verification" && <BusinessDashboard/>}
+      {page === "Renewal" && <RenewalPage/>}
+      {page === "Admin" && <AdminDashboard/>}
+      {page === "Verification Status" && <VerificationStatus role={role as BusinessRole}/>}
     </main></div>
   </div>;
 }
