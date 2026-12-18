@@ -5,13 +5,16 @@ import hmac
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jwt
 from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 
 from app.config import get_settings
+
+if TYPE_CHECKING:
+    from starlette.responses import Response
 
 _password_hash = PasswordHash((Argon2Hasher(),))  # Argon2id
 
@@ -137,3 +140,32 @@ def hash_otp(code: str, email: str, purpose: str) -> str:
 
 def constant_time_equals(a: str, b: str) -> bool:
     return hmac.compare_digest(a.encode(), b.encode())
+
+
+# ---- refresh cookie --------------------------------------------------------
+
+REFRESH_COOKIE = "tradexa_refresh"
+REFRESH_COOKIE_PATH = "/api/auth"
+
+
+def set_refresh_cookie(response: "Response", token: str, *, persistent: bool, max_age: int) -> None:
+    """httpOnly, SameSite=Lax, Path=/api/auth. Persistent only with "Keep me signed in"."""
+    response.set_cookie(
+        REFRESH_COOKIE,
+        token,
+        max_age=max_age if persistent else None,
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        samesite="lax",
+        secure=get_settings().is_production,
+    )
+
+
+def clear_refresh_cookie(response: "Response") -> None:
+    response.delete_cookie(
+        REFRESH_COOKIE,
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        samesite="lax",
+        secure=get_settings().is_production,
+    )

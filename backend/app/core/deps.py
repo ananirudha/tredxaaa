@@ -4,16 +4,18 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.core.rate_limit import client_ip
 from app.core.security import TokenError, decode_access_token
 from app.db import get_db
 from app.models import User
 from app.models.enums import STAFF_ROLES, VerificationStatus
 from app.schemas.common import RoleDisplay, role_from_display
+from app.services.auth_service import ClientInfo
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 
@@ -71,3 +73,10 @@ def require_status(*statuses: VerificationStatus) -> Callable[[User], Awaitable[
 
 
 require_verified = require_status(VerificationStatus.VERIFIED)
+
+
+def get_client_info(request: Request) -> ClientInfo:
+    return ClientInfo(ip=client_ip(request), user_agent=request.headers.get("user-agent"))
+
+
+Client = Annotated[ClientInfo, Depends(get_client_info)]

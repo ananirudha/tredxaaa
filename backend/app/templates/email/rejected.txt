@@ -1,0 +1,7 @@
+Hello {{ name }},
+
+We reviewed your Tradexa business application and couldn't approve it.
+
+Reason: {{ reason }}
+
+If you have questions, please contact Tradexa support at support@tradexa.com.
