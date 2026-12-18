@@ -92,6 +92,11 @@ button { cursor: pointer; }
 .public-info-grid strong{font-size:12px;color:#71d6a5}
 .public-info-grid p{font-size:10px;color:#c6d5d8;line-height:1.55;margin-top:8px}
 .public-info-back{display:inline-block;margin-top:32px;color:#71d6a5;font-size:11px;font-weight:700}
+.developer-login-credentials{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-8px 0 14px;padding:10px;border:1px solid #d9e7e8;border-radius:6px;background:#f3f8f8}
+.developer-login-credentials>div{display:flex;min-width:0;flex-direction:column;gap:2px}
+.developer-login-credentials strong{font-size:8px;color:#176b87}
+.developer-login-credentials span,.developer-login-credentials small{overflow:hidden;color:#617984;font-size:7px;text-overflow:ellipsis}
+.developer-login-credentials button{flex:none;border-radius:4px;padding:7px 8px;background:#176b87;color:white;font-size:7px;font-weight:700}
 .tx-email-verification-main{min-height:calc(100vh - 78px);display:grid;place-items:center;padding:40px 20px}
 .tx-email-verification-card{width:min(460px,100%);background:white;border-radius:12px;padding:34px;box-shadow:0 18px 55px #1732481f}
 .tx-email-verification-card h1{font-size:25px;margin:10px 0}
@@ -111,6 +116,7 @@ button { cursor: pointer; }
 .verification-lock-dialog h2{font:700 26px Manrope;margin:8px 0 12px}
 .verification-lock-dialog p{color:#627984;font-size:12px;line-height:1.65}
 .verification-lock-note{margin-top:22px;padding:12px;border-radius:7px;background:#f3f7f8;color:#526d78;font-size:10px;font-weight:700}
+.verification-lock-home{margin-top:16px}
 .contact-details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:32px}
 .contact-details div{display:flex;flex-direction:column;gap:8px;padding:18px;border:1px solid #ffffff20;border-radius:9px;background:#ffffff0a}
 .contact-details span{font-size:9px;color:#aebdc1}

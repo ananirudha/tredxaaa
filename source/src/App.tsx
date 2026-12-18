@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, PasswordLogin, PendingVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
-
-type Role = "Importer" | "Exporter" | "C&F Agent" | "Administrator" | "Developer";
+import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
+import { authApi, isOtpRequired, usersApi, type Role, type TokenResponse } from "./api";
+import { useAuth, type RegistrationDraft } from "./auth";
 type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Admin" | "Verification Status";
 
 type GoogleIdentityResponse = { credential?: string };
@@ -134,7 +134,8 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Documents", page: "Documents", icon: "file" }, { label: "Clearance", page: "Clearance", icon: "shield" },
     { label: "Shipments", page: "Shipments", icon: "truck" }, { label: "Messages", page: "Messages", icon: "chat" },
     { label: "Compliance", page: "Compliance", icon: "shield" }, { label: "Business Verification", page: "Business Verification", icon: "shield" },
-    { label: "Renewal", page: "Renewal", icon: "file" }, { label: "Application Admin", page: "Admin", icon: "shield" },
+    { label: "Verification Status", page: "Verification Status", icon: "shield" }, { label: "Renewal", page: "Renewal", icon: "file" },
+    { label: "Application Admin", page: "Admin", icon: "shield" },
   ],
 };
 
@@ -391,23 +392,34 @@ function Orders({ role }: { role: Role }) {
 function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
   const [step, setStep] = useState<"email" | "password" | "done">("email");
   const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const checkEmail = (event: React.FormEvent<HTMLFormElement>) => {
+  const checkEmail = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const savedEmail = localStorage.getItem("tradexa-user-email");
-    if (!savedEmail || savedEmail.toLowerCase() !== email.trim().toLowerCase()) {
-      setError("We couldn't find an account with that email address.");
-      return;
+    setBusy(true);
+    try {
+      const response = await authApi.forgotPassword(email.trim());
+      setNotice(response.message);
+      setError("");
+      setStep("password");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
     }
-    setError("");
-    setStep("password");
   };
 
-  const resetPassword = (event: React.FormEvent<HTMLFormElement>) => {
+  const resetPassword = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!/^\d{6}$/.test(code)) {
+      setError("Enter the 6-digit code from your email.");
+      return;
+    }
     if (password.length < 8) {
       setError("Your password must be at least 8 characters.");
       return;
@@ -416,8 +428,16 @@ function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
       setError("The passwords don't match.");
       return;
     }
-    setError("");
-    setStep("done");
+    setBusy(true);
+    try {
+      await authApi.resetPassword(email.trim(), code, password);
+      setError("");
+      setStep("done");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Your password could not be reset.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return <div className="auth-heading reset-flow">
@@ -428,21 +448,21 @@ function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
       <form onSubmit={checkEmail}>
         <label>Business email<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required/></label>
         {error && <p className="auth-error" role="alert">{error}</p>}
-        <button className="primary auth-submit" type="submit">Continue <span>→</span></button>
+        <button className="primary auth-submit" type="submit" disabled={busy}>Continue <span>→</span></button>
       </form>
     </>}
     {step === "password" && <>
-      <p>Prototype password reset. Choose a new password for your account.</p>
+      <p>{notice} Enter the code and choose a new password.</p>
       <form onSubmit={resetPassword}>
+        <label>Reset code<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} placeholder="6-digit code" required/></label>
         <PasswordField label="New password" autoComplete="new-password" value={password} onChange={setPassword} minLength={8}/>
         <PasswordField label="Confirm new password" autoComplete="new-password" value={confirmPassword} onChange={setConfirmPassword}/>
         {error && <p className="auth-error" role="alert">{error}</p>}
-        <button className="primary auth-submit" type="submit">Reset password <span>→</span></button>
+        <button className="primary auth-submit" type="submit" disabled={busy}>Reset password <span>→</span></button>
       </form>
-      <p className="prototype-notice">This prototype does not store or update passwords. Connect a secure authentication service for real password resets.</p>
     </>}
     {step === "done" && <>
-      <p>Your password reset flow is complete. This demo does not update a server password.</p>
+      <p>Your password has been reset and you've been signed out of other devices. Log in with your new password.</p>
       <button className="primary auth-submit" onClick={onBack}>Return to log in <span>→</span></button>
     </>}
     {step !== "done" && <button className="auth-back" onClick={onBack}>← Back to log in</button>}
@@ -478,7 +498,8 @@ function PublicInfoPage({ page }: { page: "about" | "contact" }) {
   </div>;
 }
 
-function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (name: string, role: Role, email: string) => void; onRegister: (role: BusinessRole) => void; onDeveloperLogin: (name: string, email: string) => void }) {
+function AuthPage({ onRegister }: { onRegister: (draft: RegistrationDraft) => void }) {
+  const auth = useAuth();
   const [mode, setMode] = useState<"login" | "register" | "otp">("login");
   const [showIntro, setShowIntro] = useState(true);
   const [firstName, setFirstName] = useState("");
@@ -488,38 +509,34 @@ function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (n
   const [loginPassword, setLoginPassword] = useState("");
   const [registerPassword, setRegisterPassword] = useState("");
   const [accountRole, setAccountRole] = useState<Role>("Importer");
+  const [rememberMe, setRememberMe] = useState(false);
+  const [otpEmail, setOtpEmail] = useState("");
   const [forgotPassword, setForgotPassword] = useState(false);
   const [googleError, setGoogleError] = useState("");
   const [googleLoading, setGoogleLoading] = useState(false);
   const [loginError,setLoginError]=useState("");
-  const [loginStatusMessage,setLoginStatusMessage]=useState("");
+  const [loginBusy,setLoginBusy]=useState(false);
   useEffect(() => {
     const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 100 : 2200;
     const timer = window.setTimeout(() => setShowIntro(false), duration);
     return () => window.clearTimeout(timer);
   }, []);
-  const finishAuthentication = () => {
-    const registeredName = `${firstName} ${lastName}`.trim();
-    const emailName = loginEmail.split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
-    const savedName = localStorage.getItem("tradexa-user-name");
-    const name = mode === "register" ? registeredName : savedName || emailName || "Tradexa User";
-    const email = mode === "register" ? registerEmail.trim() : loginEmail.trim();
-    localStorage.setItem("tradexa-user-name", name);
-    localStorage.setItem("tradexa-user-email", email);
-    const savedRole = localStorage.getItem("tradexa-role") as Role | null;
-    const role = mode === "register" ? accountRole : savedRole || "Importer";
-    const status = localStorage.getItem("tradexa-verification-status");
-    if (status === "REJECTED" && savedRole !== "Administrator" && savedRole !== "Developer") {
-      setLoginStatusMessage("Your application was rejected. Please contact Tradexa support.");
-      return;
+  const submitLogin = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setLoginError("");
+    setLoginBusy(true);
+    try {
+      const otp = await auth.login(loginEmail, loginPassword, rememberMe);
+      if (otp) {
+        // Approved accounts confirm their first sign-in with an emailed code.
+        setOtpEmail(otp.email);
+        setMode("otp");
+      }
+    } catch (loginFailure) {
+      setLoginError(loginFailure instanceof Error ? loginFailure.message : "Login failed. Please try again.");
+    } finally {
+      setLoginBusy(false);
     }
-    if (status === "APPROVED" && savedRole !== "Administrator" && savedRole !== "Developer") {
-      setMode("otp");
-      setLoginStatusMessage("");
-      return;
-    }
-    localStorage.setItem("tradexa-role", role);
-    onContinue(name, role, email);
   };
   const authenticateGoogleCredential = async (credential?: string) => {
     if (!credential) {
@@ -530,24 +547,16 @@ function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (n
     setGoogleLoading(true);
     setGoogleError("");
     try {
-      const response = await fetch(import.meta.env.VITE_GOOGLE_AUTH_ENDPOINT || "/api/auth/google", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ credential }),
-      });
-      if (!response.ok) {
-        throw new Error(response.status === 404
-          ? "The Google authentication API is not connected yet."
-          : "Google sign-in failed. Please try again.");
+      const response = await authApi.google(credential, rememberMe, import.meta.env.VITE_GOOGLE_AUTH_ENDPOINT || "/api/auth/google");
+      if (isOtpRequired(response)) {
+        setOtpEmail(response.email);
+        setMode("otp");
+        return;
       }
-      const user: unknown = await response.json();
-      if (!isGoogleAuthUser(user)) {
+      if (!isGoogleAuthUser(response)) {
         throw new Error("The authentication API returned an invalid user profile.");
       }
-      localStorage.setItem("tradexa-user-name", user.name);
-      localStorage.setItem("tradexa-user-email", user.email);
-      localStorage.setItem("tradexa-role", user.role);
-      onContinue(user.name, user.role, user.email);
+      auth.acceptSession(response as unknown as TokenResponse);
     } catch (signInError) {
       setGoogleError(signInError instanceof Error ? signInError.message : "Google sign-in failed.");
     } finally {
@@ -603,20 +612,19 @@ function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (n
       </section>
       <section className="auth-card">
         {!forgotPassword && <div className="auth-tabs"><button className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>Log in</button><button className={mode === "register" ? "active" : ""} onClick={() => setMode("register")}>Register</button></div>}
-        {forgotPassword ? <ForgotPasswordFlow onBack={() => setForgotPassword(false)}/> : mode === "otp" ? <MockOTPVerification email={loginEmail || registerEmail || localStorage.getItem("tradexa-user-email") || ""} onVerified={()=>finishAuthentication()} onBack={()=>setMode("login")}/> : mode === "login" ? <>
+        {forgotPassword ? <ForgotPasswordFlow onBack={() => setForgotPassword(false)}/> : mode === "otp" ? <MockOTPVerification email={otpEmail} rememberMe={rememberMe} onVerified={() => setMode("login")} onBack={()=>setMode("login")}/> : mode === "login" ? <>
           <div className="auth-heading"><span>WELCOME BACK</span><h2>Log in to Tradexa</h2><p>Continue managing your global trade operations.</p></div>
-          <form onSubmit={async (event) => { event.preventDefault(); setLoginError(""); if (loginEmail.trim().toLowerCase()==="developer@tradexa.local") { try { const response=await fetch('/__tradexa_dev/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:loginEmail,password:loginPassword})}); const data=await response.json(); if(!response.ok){setLoginError(data.error||'Developer login failed.');return;} onDeveloperLogin(data.name,data.email); } catch { setLoginError('Development login service is unavailable.'); } return; } finishAuthentication(); }}>
+          <form onSubmit={submitLogin}>
             <label>Business email<input type="email" placeholder="name@company.com" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} required/></label>
             <PasswordField label="Password" placeholder="Enter your password" autoComplete="current-password" value={loginPassword} onChange={setLoginPassword}/>
-            <div className="auth-options"><label><input type="checkbox"/>Keep me signed in</label><button type="button" onClick={() => setForgotPassword(true)}>Forgot password?</button></div>
-            {loginStatusMessage && <p className="auth-error" role="alert">{loginStatusMessage}</p>}
+            <div className="auth-options"><label><input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)}/>Keep me signed in</label><button type="button" onClick={() => setForgotPassword(true)}>Forgot password?</button></div>
             {loginError && <p className="auth-error" role="alert">{loginError}</p>}
-            <button className="primary auth-submit" type="submit">Log in to workspace <span>→</span></button>
+            <button className="primary auth-submit" type="submit" disabled={loginBusy}>Log in to workspace <span>→</span></button>
           </form>
           <p className="auth-switch">New to Tradexa? <button onClick={() => setMode("register")}>Create an account</button></p>
         </> : <>
           <div className="auth-heading"><span>GET STARTED</span><h2>Create your Tradexa account</h2><p>Set up your business workspace in a few steps.</p></div>
-          <form onSubmit={(event) => { event.preventDefault(); const name=`${firstName} ${lastName}`.trim(); localStorage.setItem("tradexa-user-name",name);localStorage.setItem("tradexa-user-email",registerEmail.trim());localStorage.setItem("tradexa-role",accountRole);localStorage.setItem("tradexa-verification-status","PENDING_VERIFICATION");localStorage.setItem("tradexa-registration-timestamp",new Date().toISOString());onRegister(accountRole as BusinessRole); }}>
+          <form onSubmit={(event) => { event.preventDefault(); onRegister({ firstName, lastName, email: registerEmail.trim(), password: registerPassword, role: accountRole }); }}>
             <div className="form-row"><label>First name<input placeholder="First name" value={firstName} onChange={(event) => setFirstName(event.target.value)} required/></label><label>Last name<input placeholder="Last name" value={lastName} onChange={(event) => setLastName(event.target.value)} required/></label></div>
             <label>Business email<input type="email" placeholder="name@company.com" value={registerEmail} onChange={(event) => setRegisterEmail(event.target.value)} required/></label>
             <fieldset className="tx-register-role"><legend>Account type</legend>{(["Importer","Exporter","C&F Agent"] as Role[]).filter(role => role !== "Administrator").map(option => <button type="button" className={accountRole === option ? "selected" : ""} onClick={() => setAccountRole(option)} key={option}>{option}</button>)}</fieldset>
@@ -637,25 +645,28 @@ function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (n
   </div>;
 }
 
-type ProfileDetails = { name: string; email: string; phone: string; company: string; role: Role; photo: string };
+const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
-function ProfileSettings({ profile, onSave }: { profile: ProfileDetails; onSave: (updatedProfile: ProfileDetails) => void }) {
-  const [name, setName] = useState(profile.name);
-  const [email, setEmail] = useState(profile.email);
-  const [phone, setPhone] = useState(profile.phone);
-  const [company, setCompany] = useState(profile.company);
-  const [role, setRole] = useState<Role>(profile.role);
-  const [photo, setPhoto] = useState(profile.photo);
+function ProfileSettings() {
+  const auth = useAuth();
+  const user = auth.user!;
+  const [name, setName] = useState(user.name);
+  const [phone, setPhone] = useState(user.phone ?? "");
+  const [company, setCompany] = useState(user.company ?? "");
+  const [photo, setPhoto] = useState(auth.photo);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
   const initials = name.split(" ").filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "TX";
+  useEffect(() => { if (!photoFile) setPhoto(auth.photo); }, [auth.photo, photoFile]);
 
   const uploadPhoto = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setError("Choose an image file.");
+    if (!PHOTO_TYPES.includes(file.type)) {
+      setError("Choose a JPG, PNG or WebP image.");
       return;
     }
     if (file.size > 1024 * 1024) {
@@ -669,6 +680,7 @@ function ProfileSettings({ profile, onSave }: { profile: ProfileDetails; onSave:
         return;
       }
       setPhoto(reader.result);
+      setPhotoFile(file);
       setError("");
       setSaved(false);
     };
@@ -676,22 +688,25 @@ function ProfileSettings({ profile, onSave }: { profile: ProfileDetails; onSave:
     reader.readAsDataURL(file);
   };
 
-  const saveProfile = (event: React.FormEvent<HTMLFormElement>) => {
+  const saveProfile = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const updatedProfile = { name: name.trim(), email: email.trim(), phone: phone.trim(), company: company.trim(), role, photo };
+    setBusy(true);
     try {
-      localStorage.setItem("tradexa-user-name", updatedProfile.name);
-      localStorage.setItem("tradexa-user-email", updatedProfile.email);
-      localStorage.setItem("tradexa-user-phone", updatedProfile.phone);
-      localStorage.setItem("tradexa-company-name", updatedProfile.company);
-      localStorage.setItem("tradexa-role", updatedProfile.role);
-      localStorage.setItem("tradexa-user-photo", updatedProfile.photo);
-      onSave(updatedProfile);
+      let updated = await usersApi.update({ name: name.trim(), phone: phone.trim(), company: company.trim() });
+      if (photoFile) {
+        const { photo_url } = await usersApi.uploadPhoto(photoFile);
+        updated = { ...updated, photo_url };
+        setPhotoFile(null);
+      }
+      auth.setUser(updated);
+      setPhone(updated.phone ?? "");
       setError("");
       setSaved(true);
     } catch (saveError) {
-      setError(`Profile could not be saved: ${saveError instanceof Error ? saveError.message : "browser storage is unavailable."}`);
+      setError(saveError instanceof Error ? saveError.message : "Profile could not be saved.");
       setSaved(false);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -700,60 +715,38 @@ function ProfileSettings({ profile, onSave }: { profile: ProfileDetails; onSave:
     <form className="profile-settings panel" onSubmit={saveProfile}>
       <div className="profile-settings-photo">
         {photo ? <img className="profile-photo-preview" src={photo} alt="Your profile"/> : <div className="profile-photo-preview profile-photo-placeholder">{initials}</div>}
-        <div><strong>Profile photo</strong><p>JPG, PNG, or another image format · up to 1 MB</p><label className="secondary photo-upload">Choose photo<input type="file" accept="image/*" onChange={uploadPhoto}/></label></div>
+        <div><strong>Profile photo</strong><p>JPG, PNG or WebP · up to 1 MB</p><label className="secondary photo-upload">Choose photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadPhoto}/></label></div>
       </div>
       <div className="profile-settings-fields">
         <label>Full name<input value={name} onChange={(event) => { setName(event.target.value); setSaved(false); }} required/></label>
-        <label>Business email<input type="email" value={email} onChange={(event) => { setEmail(event.target.value); setSaved(false); }} required/></label>
+        <label>Business email<input type="email" value={user.email} readOnly/></label>
         <label>Phone number<input type="tel" value={phone} onChange={(event) => { setPhone(event.target.value); setSaved(false); }}/></label>
         <label>Business name<input value={company} onChange={(event) => { setCompany(event.target.value); setSaved(false); }}/></label>
-        <label>Account type<select value={role} onChange={(event) => { setRole(event.target.value as Role); setSaved(false); }}><option>Importer</option><option>Exporter</option><option>C&F Agent</option><option>Administrator</option></select></label>
+        <label>Account type<select value={user.role} disabled><option>Importer</option><option>Exporter</option><option>C&F Agent</option><option>Administrator</option>{user.role === "Developer" && <option>Developer</option>}</select></label>
       </div>
       {error && <p className="auth-error" role="alert">{error}</p>}
       {saved && <p className="profile-saved" role="status">Profile updated.</p>}
-      <div className="profile-settings-actions"><button className="primary" type="submit">Save changes</button></div>
+      <div className="profile-settings-actions"><button className="primary" type="submit" disabled={busy}>Save changes</button></div>
     </form>
   </>;
 }
 
 export default function App() {
-  const [authenticated, setAuthenticated] = useState(false);
-  const [registrationRole, setRegistrationRole] = useState<BusinessRole | null>(null);
-  const [pendingVerification,setPendingVerification]=useState(()=>localStorage.getItem("tradexa-verification-status")==="PENDING_VERIFICATION");
-  const [changePasswordRequired,setChangePasswordRequired]=useState(false);
-  const [userName, setUserName] = useState(() => localStorage.getItem("tradexa-user-name") || "Tradexa User");
-  const [email, setEmail] = useState(() => localStorage.getItem("tradexa-user-email") || "");
-  const [role, setRole] = useState<Role>(() => (localStorage.getItem("tradexa-role") as Role) || "Importer");
-  const [phone, setPhone] = useState(() => localStorage.getItem("tradexa-user-phone") || "");
-  const [company, setCompany] = useState(() => localStorage.getItem("tradexa-company-name") || "");
-  const [photo, setPhoto] = useState(() => localStorage.getItem("tradexa-user-photo") || "");
+  const auth = useAuth();
+  const [registration, setRegistration] = useState<RegistrationDraft | null>(null);
   const [page, setPage] = useState<Page>("Overview");
   const [menu, setMenu] = useState(false);
-  useEffect(() => {
-    fetch('/__tradexa_dev/session').then(async response => {
-      if (!response.ok) return
-      const session = await response.json()
-      if (!session.authenticated) return
-      setUserName(session.name)
-      setEmail(session.email)
-      setRole('Developer')
-      setAuthenticated(true)
-      setPendingVerification(false)
-      localStorage.setItem('tradexa-user-name', session.name)
-      localStorage.setItem('tradexa-user-email', session.email)
-      localStorage.setItem('tradexa-role', 'Developer')
-    }).catch(() => undefined)
-  }, [])
-  useEffect(() => {
-    const syncVerification = () => setPendingVerification(localStorage.getItem("tradexa-verification-status") === "PENDING_VERIFICATION");
-    window.addEventListener("tradexa-verification-changed", syncVerification);
-    return () => window.removeEventListener("tradexa-verification-changed", syncVerification);
-  }, [])
   const publicPage = window.location.pathname === "/about" ? "about" : window.location.pathname === "/contact" ? "contact" : null;
   if (publicPage) return <PublicInfoPage page={publicPage}/>;
-  if (registrationRole) return <RegistrationFlow initialRole={registrationRole} onComplete={(completedRole) => { setRole(completedRole); setRegistrationRole(null); setPendingVerification(true); setAuthenticated(true); localStorage.setItem("tradexa-verification-status","PENDING_VERIFICATION"); }}/>;
-  if (changePasswordRequired) return <ChangePassword onComplete={()=>{setChangePasswordRequired(false);setAuthenticated(true);setPage("Overview");}}/>;
-  if (!authenticated) return <AuthPage onContinue={(name, selectedRole, accountEmail) => { setUserName(name); setRole(selectedRole); setEmail(accountEmail); setAuthenticated(true); }} onRegister={(selectedRole) => setRegistrationRole(selectedRole)} onDeveloperLogin={(name, developerEmail)=>{setUserName(name);setEmail(developerEmail);setRole('Developer');setAuthenticated(true);setPendingVerification(false);localStorage.setItem('tradexa-user-name',name);localStorage.setItem('tradexa-user-email',developerEmail);localStorage.setItem('tradexa-role','Developer')}}/>;
+  if (registration) return <RegistrationFlow initialRole={registration.role as BusinessRole} draft={registration} onComplete={() => { setRegistration(null); setPage("Overview"); }}/>;
+  if (auth.restoring) return null;
+  const user = auth.user;
+  if (!user) return <AuthPage onRegister={(draft) => setRegistration(draft)}/>;
+  if (user.must_change_password) return <ChangePassword onComplete={()=>{setPage("Overview");}}/>;
+  const role = user.role;
+  const userName = user.name || "Tradexa User";
+  const photo = auth.photo;
+  const pendingVerification = user.verification_status === "PENDING_VERIFICATION";
   const verificationLocked = pendingVerification && role !== "Administrator" && role !== "Developer";
   return <div className={`app-shell${verificationLocked ? " verification-lock-active" : ""}`}>
     {verificationLocked && <div className="verification-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="verification-lock-title">
@@ -763,16 +756,17 @@ export default function App() {
         <h2 id="verification-lock-title">Verification in progress</h2>
         <p>Your account and submitted business documents are currently under verification. This process may take up to 24 hours.</p>
         <div className="verification-lock-note">Dashboard access is temporarily locked until verification is completed.</div>
+        <button className="primary full verification-lock-home" type="button" onClick={async () => {
+          setPage("Overview");
+          setMenu(false);
+          await auth.logout();
+        }}>Return to home page</button>
       </div>
     </div>}
     <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)} onLogout={async () => {
-      if (role === "Developer") {
-        await fetch("/__tradexa_dev/logout", { method: "POST" }).catch(() => undefined);
-      }
-      setAuthenticated(false);
-      setPendingVerification(false);
       setPage("Overview");
       setMenu(false);
+      await auth.logout();
     }}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
     <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={setPage}/><main>
@@ -786,7 +780,7 @@ export default function App() {
       {page === "Notifications" && <Notifications go={setPage}/>}
       {page === "Compliance" && <Compliance/>}
       {page === "Orders" && <Orders role={role}/>}
-      {page === "Settings" && <ProfileSettings profile={{ name: userName, email, phone, company, role, photo }} onSave={(updatedProfile) => { setUserName(updatedProfile.name); setEmail(updatedProfile.email); setPhone(updatedProfile.phone); setCompany(updatedProfile.company); setRole(updatedProfile.role); setPhoto(updatedProfile.photo); }}/>}
+      {page === "Settings" && <ProfileSettings/>}
       {page === "Business Verification" && <BusinessDashboard/>}
       {page === "Renewal" && <RenewalPage/>}
       {page === "Admin" && <AdminDashboard/>}

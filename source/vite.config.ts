@@ -3,7 +3,6 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
 import path from 'node:path'
-import { tradexaDevAuthPlugin } from './vite.dev-auth'
 
 import siteConfiguration from './.figma/make/site.json'
 
@@ -22,7 +21,6 @@ export default defineConfig(({ mode }) => {
     plugins: [
 react(),
       tailwindcss(),
-          tradexaDevAuthPlugin(),
       figmaSiteConfiguration(siteConfiguration),
       figmaPublicDirSync(),
       figmaErrorOverlayReplay(),
@@ -40,6 +38,10 @@ react(),
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
       port: parseInt(process.env.PORT || '8443'),
       strictPort: true,
+      // The Tradexa API (backend/). Same-origin in the browser, so the refresh cookie works.
+      proxy: {
+        '/api': { target: 'http://localhost:8000', changeOrigin: true },
+      },
       // Tool files are separate from application source and must not trigger preview updates.
       watch: {
         ignored: ['**/.figma/**'],
@@ -48,6 +50,9 @@ react(),
     preview: {
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
       port: parseInt(process.env.PORT || '8443'),
+      proxy: {
+        '/api': { target: 'http://localhost:8000', changeOrigin: true },
+      },
     },
   }
 })

@@ -1,0 +1,5 @@
+Hello {{ name }},
+
+Congratulations! Your Tradexa business account has been verified.
+
+Log in with your email and password. For your security, we'll email you a one-time code to finish your first sign-in.

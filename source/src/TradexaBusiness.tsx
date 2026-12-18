@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { adminApi, authApi, isOtpRequired, type AdminUser, type Role, type VerificationState } from "./api";
+import { useAuth, type RegistrationDraft } from "./auth";
 
 export type BusinessRole = "Importer" | "Exporter" | "C&F Agent";
 
@@ -21,7 +23,8 @@ function UploadBox({ title, onFile }: { title: string; onFile: (file: File) => v
   return <div className="tx-upload"><input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={accept}/><strong>{title}</strong><p>PDF, JPG or PNG · drag & drop or browse</p>{file && <div className="tx-file"><span>{file.name}</span><small>{(file.size / 1024).toFixed(1)} KB</small></div>}</div>;
 }
 
-export function RegistrationFlow({ initialRole, onComplete }: { initialRole: BusinessRole; onComplete: (role: BusinessRole) => void }) {
+export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRole: BusinessRole; draft: RegistrationDraft; onComplete: (role: BusinessRole) => void }) {
+  const auth = useAuth();
   const [role, setRole] = useState<BusinessRole>(initialRole);
   const [step, setStep] = useState(1);
   const [files, setFiles] = useState<Record<string, File>>({});
@@ -29,7 +32,8 @@ export function RegistrationFlow({ initialRole, onComplete }: { initialRole: Bus
   const [payment, setPayment] = useState("bKash");
   const [paymentState, setPaymentState] = useState<"idle" | "processing" | "success" | "failed">("idle");
   const [successModal,setSuccessModal]=useState(false);
-  const [verificationEmail,setVerificationEmail]=useState("");
+  const [verificationEmail,setVerificationEmail]=useState(draft.email);
+  const [verificationBusy,setVerificationBusy]=useState(false);
   const [verificationOtp,setVerificationOtp]=useState("");
   const [otpSent,setOtpSent]=useState(false);
   const [emailVerified,setEmailVerified]=useState(false);
@@ -41,6 +45,37 @@ export function RegistrationFlow({ initialRole, onComplete }: { initialRole: Bus
     setPaymentState("processing");
     window.setTimeout(() => setPaymentState("success"), 700);
   };
+  const sendCode = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!verificationEmail.trim()) { setVerificationError("Enter an email address."); return; }
+    setVerificationBusy(true);
+    try {
+      await authApi.sendEmailOtp(verificationEmail.trim());
+      setVerificationError("");
+      setVerificationOtp("");
+      setOtpSent(true);
+    } catch (sendError) {
+      setVerificationError(sendError instanceof Error ? sendError.message : "The code could not be sent.");
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+  const verifyAndRegister = async () => {
+    if (!/^\d{6}$/.test(verificationOtp)) { setVerificationError("Enter the 6-digit code from your email."); return; }
+    setVerificationBusy(true);
+    try {
+      const email = verificationEmail.trim();
+      const { email_verification_token } = await authApi.verifyEmailOtp(email, verificationOtp);
+      // The account is created only once the email address is proven.
+      await auth.register({ ...draft, email, role }, email_verification_token);
+      setVerificationError("");
+      setEmailVerified(true);
+    } catch (verifyError) {
+      setVerificationError(verifyError instanceof Error ? verifyError.message : "The code could not be verified.");
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
   const legalTitle = role === "Importer" ? "IRC number" : role === "Exporter" ? "ERC number" : "C&F Agent Licence number";
   if (!emailVerified) return <div className="tx-registration tx-email-verification">
     <header className="tx-reg-header"><div className="logo"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></div><span>Email verification</span></header>
@@ -49,17 +84,17 @@ export function RegistrationFlow({ initialRole, onComplete }: { initialRole: Bus
         <span className="tx-pending-kicker">VERIFY YOUR EMAIL</span>
         <h1>{otpSent ? "Enter your verification code" : "Confirm your email address"}</h1>
         <p>{otpSent ? `A 6-digit verification code was sent to ${verificationEmail}.` : "We will send a 6-digit verification code to continue registration."}</p>
-        {!otpSent ? <form onSubmit={(event)=>{event.preventDefault();if(!verificationEmail.trim()){setVerificationError("Enter an email address.");return;}setVerificationError("");setOtpSent(true);}}>
+        {!otpSent ? <form onSubmit={sendCode}>
           <Field label="Email address" required><input type="email" required value={verificationEmail} onChange={event=>setVerificationEmail(event.target.value)} placeholder="name@company.com"/></Field>
           {verificationError&&<p className="tx-error">{verificationError}</p>}
-          <button className="tx-primary" type="submit">Send verification code</button>
-        </form> : <form onSubmit={(event)=>event.preventDefault()}>
-          <Field label="One-time code" required><input inputMode="numeric" maxLength={6} value={verificationOtp} onChange={event=>setVerificationOtp(event.target.value.replace(/\D/g,""))} placeholder="123456"/></Field>
+          <button className="tx-primary" type="submit" disabled={verificationBusy}>Send verification code</button>
+        </form> : <form onSubmit={(event)=>{event.preventDefault();void verifyAndRegister();}}>
+          <Field label="One-time code" required><input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={verificationOtp} onChange={event=>setVerificationOtp(event.target.value.replace(/\D/g,""))} placeholder="6-digit code"/></Field>
           {verificationError&&<p className="tx-error">{verificationError}</p>}
-          <button className="tx-primary" type="button" onClick={()=>{if(verificationOtp==="123456"){setVerificationError("");setEmailVerified(true);}else setVerificationError("Invalid mock OTP. Use 123456 for this prototype.");}}>Verify and continue</button>
+          <button className="tx-primary" type="submit" disabled={verificationBusy}>Verify and continue</button>
           <button className="tx-secondary" type="button" onClick={()=>{setOtpSent(false);setVerificationOtp("");setVerificationError("");}}>Change email</button>
         </form>}
-        <small>Frontend demonstration: use 123456 as the mock OTP.</small>
+        <small>The code expires in 10 minutes. Check your spam folder if it doesn't arrive.</small>
       </div>
     </main>
   </div>;
@@ -119,29 +154,32 @@ export function VerificationStatus({ status: initialStatus = "Under Review", rol
 }
 
 export function PasswordLogin({ onTemporarySuccess, onNormalSuccess }: { onTemporarySuccess: () => void; onNormalSuccess: () => void }) {
+  const auth = useAuth();
   const [identity,setIdentity]=useState("");
   const [password,setPassword]=useState("");
   const [show,setShow]=useState(false);
   const [error,setError]=useState("");
-  const submit=(event:React.FormEvent)=>{event.preventDefault(); if(!identity){setError("Enter your registered email address or mobile number.");return;} if(password==="12345678"){setError("");onTemporarySuccess();}else if(password.length>=8){setError("");onNormalSuccess();}else setError("Invalid mock password. Use 12345678 for temporary-password login.");};
-  return <div className="tx-password-login"><h1>Log in to Tradexa</h1><p>Frontend mock password login. Temporary password: <b>12345678</b></p><form onSubmit={submit}><label>Email address or mobile number<input value={identity} onChange={e=>setIdentity(e.target.value)} required/></label><label>Password<div className="tx-password-field"><input type={show?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} required/><button type="button" onClick={()=>setShow(s=>!s)}>{show?"Hide":"Show"}</button></div></label>{error&&<p className="tx-error">{error}</p>}<button className="tx-primary" type="submit">Log in</button></form></div>;
+  const submit=async(event:React.FormEvent)=>{event.preventDefault(); if(!identity){setError("Enter your registered email address or mobile number.");return;} try { const response=await authApi.login(identity.trim(),password,false); if(isOtpRequired(response)){setError("Your account was approved. Log in from the main sign-in page to enter your one-time code.");return;} auth.acceptSession(response); setError(""); if(response.user.must_change_password) onTemporarySuccess(); else onNormalSuccess(); } catch(loginError) { setError(loginError instanceof Error?loginError.message:"Login failed."); }};
+  return <div className="tx-password-login"><h1>Log in to Tradexa</h1><p>Log in with your registered email address and password.</p><form onSubmit={submit}><label>Email address or mobile number<input value={identity} onChange={e=>setIdentity(e.target.value)} required/></label><label>Password<div className="tx-password-field"><input type={show?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} required/><button type="button" onClick={()=>setShow(s=>!s)}>{show?"Hide":"Show"}</button></div></label>{error&&<p className="tx-error">{error}</p>}<button className="tx-primary" type="submit">Log in</button></form></div>;
 }
 
 export function ChangePassword({ onComplete }: { onComplete: () => void }) {
+  const auth = useAuth();
+  const [busy,setBusy]=useState(false);
   const [current,setCurrent]=useState("");
   const [next,setNext]=useState("");
   const [confirm,setConfirm]=useState("");
   const [show,setShow]=useState(false);
   const [error,setError]=useState("");
   const valid=next.length>=8&&/[A-Z]/.test(next)&&/[a-z]/.test(next)&&/\d/.test(next)&&/[^A-Za-z0-9]/.test(next);
-  const save=(event:React.FormEvent)=>{event.preventDefault();if(current!=="12345678"){setError("Enter the temporary password 12345678.");return;}if(!valid){setError("The new password does not meet all requirements.");return;}if(next!==confirm){setError("Password confirmation does not match.");return;}if(next==="12345678"){setError("The temporary password cannot be reused.");return;}setError("");onComplete();};
+  const save=async(event:React.FormEvent)=>{event.preventDefault();if(!valid){setError("The new password does not meet all requirements.");return;}if(next!==confirm){setError("Password confirmation does not match.");return;}if(next===current){setError("The new password must be different from your current password.");return;}setBusy(true);try{await auth.changePassword(current,next);setError("");onComplete();}catch(changeError){setError(changeError instanceof Error?changeError.message:"Your password could not be changed.");}finally{setBusy(false);}};
   return <div className="tx-change-password"><div className="tx-card"><h1>Create Your New Password</h1><p>For your account security, please change your temporary password before accessing your Tradexa dashboard.</p><form onSubmit={save}>
     <label>Current temporary password<div className="tx-password-field"><input type={show?"text":"password"} value={current} onChange={e=>setCurrent(e.target.value)} required/><button type="button" onClick={()=>setShow(s=>!s)}>{show?"Hide":"Show"}</button></div></label>
     <label>New password<div className="tx-password-field"><input type={show?"text":"password"} value={next} onChange={e=>setNext(e.target.value)} required/><button type="button" onClick={()=>setShow(s=>!s)}>{show?"Hide":"Show"}</button></div></label>
     <label>Confirm new password<input type={show?"text":"password"} value={confirm} onChange={e=>setConfirm(e.target.value)} required/></label>
     <div className="tx-strength"><i style={{width:`${[next.length>=8,/[A-Z]/.test(next),/[a-z]/.test(next),/\d/.test(next),/[^A-Za-z0-9]/.test(next)].filter(Boolean).length*20}%`}}/></div>
     <ul className="tx-requirements"><li className={next.length>=8?"met":""}>Minimum 8 characters</li><li className={/[A-Z]/.test(next)?"met":""}>Uppercase letter</li><li className={/[a-z]/.test(next)?"met":""}>Lowercase letter</li><li className={/\d/.test(next)?"met":""}>Number</li><li className={/[^A-Za-z0-9]/.test(next)?"met":""}>Special character</li></ul>
-    {error&&<p className="tx-error">{error}</p>}<button className="tx-primary" type="submit">Save New Password</button>
+    {error&&<p className="tx-error">{error}</p>}<button className="tx-primary" type="submit" disabled={busy}>Save New Password</button>
   </form></div></div>;
 }
 
@@ -158,17 +196,39 @@ export function RenewalPage() {
   return <div className="tx-page"><PageHead eyebrow="ANNUAL AUTHENTICATION" title="Renew business verification" sub="Mock renewal workflow"/><div className="tx-renew-layout"><section className="tx-card"><h3>Current authentication</h3><p className="tx-renew-status">Expires 17 Dec 2026</p><div className="tx-notices"><b>30 days before expiry</b><p>Renewal reminder will appear in notifications.</p><b>7 days before expiry</b><p>Urgent renewal reminder.</p><b>Expiry date</b><p>Status may change to Expired.</p></div></section><aside className="tx-card"><h3>Renewal fee</h3><strong className="tx-fee">৳500 <small>/ year</small></strong><label>Payment method<select value={method} onChange={e=>setMethod(e.target.value)}><option>bKash</option><option>Nagad</option><option>Debit/Credit card</option></select></label>{status==="success"?<div className="tx-renew-success"><b>Renewal successful (simulated)</b><p>Updated expiry date: 17 Dec 2027</p></div>:<button className="tx-primary" onClick={renew} disabled={status==="processing"}>{status==="processing"?"Processing…":"Renew Now"}</button>}</aside></div></div>;
 }
 
+const adminTabs: Record<string, { status?: VerificationState; role?: Role }> = {
+  "Pending Applications": { status: "PENDING_VERIFICATION" },
+  Importers: { role: "Importer" },
+  Exporters: { role: "Exporter" },
+  "C&F Agents": { role: "C&F Agent" },
+};
+const adminStatusLabels: Record<VerificationState, string> = {
+  EMAIL_UNVERIFIED: "Email unverified",
+  PENDING_VERIFICATION: "Pending",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+  VERIFIED: "Verified",
+};
+
 export function AdminDashboard() {
   const [selected,setSelected]=useState("Pending Applications");
-  const [approvalEmail,setApprovalEmail]=useState(false);
+  const [approvalEmail,setApprovalEmail]=useState("");
+  const [users,setUsers]=useState<AdminUser[]>([]);
+  const [localStatus,setLocalStatus]=useState<Record<string,string>>({});
+  const [error,setError]=useState("");
   const cards=[["Total Importers","184"],["Total Exporters","127"],["Total C&F Agents","63"],["Pending Applications","38"],["Approved Businesses","301"],["Rejected Applications","19"],["Expired Authentications","14"],["Registration Revenue","৳184,000"],["Renewal Revenue","৳62,500"]];
-  const [rows,setRows]=useState([
-    ["TRX-1042","Dhaka Trade Imports","Importer","Pending"],
-    ["TRX-1038","Bengal Export House","Exporter","Under Review"],
-    ["TRX-1031","Eastern C&F Services","C&F Agent","Additional Information"],
-  ]);
-  const update=(index:number,status:string)=>{setRows(r=>r.map((row,i)=>i===index?[...row.slice(0,3),status]:row));const mockStatus=status==="Approved"?"APPROVED":status==="Rejected"?"REJECTED":status==="Additional Information"?"ADDITIONAL_INFORMATION":status;localStorage.setItem("tradexa-verification-status",mockStatus);localStorage.setItem("tradexa-verification-timestamp",new Date().toISOString());window.dispatchEvent(new Event("tradexa-verification-changed"));if(status==="Approved"){setApprovalEmail(true);localStorage.setItem("tradexa-mock-otp","123456");}};
-  return <div className="tx-page tx-admin"><PageHead eyebrow="ADMINISTRATION" title="Tradexa verification operations" sub="Mock application review workspace"/><div className="tx-overview-cards">{cards.map(([label,value])=><article className="tx-card" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div><section className="tx-card"><div className="tx-admin-tabs">{["Pending Applications","Importers","Exporters","C&F Agents"].map(t=><button className={selected===t?"active":""} onClick={()=>setSelected(t)} key={t}>{t}</button>)}</div><div className="tx-table"><div className="tx-table-row head"><b>Application</b><b>Business</b><b>Type</b><b>Status</b><b>Actions</b></div>{rows.map((row,i)=><div className="tx-table-row" key={row[0]}><span>{row[0]}</span><span>{row[1]}</span><span>{row[2]}</span><span>{row[3]}</span><div><button onClick={()=>update(i,"Approved")}>Approve Application</button><button onClick={()=>update(i,"Rejected")}>Reject Application</button><button onClick={()=>update(i,"Additional Information")}>Request Additional Information</button></div></div>)}</div></section>{approvalEmail&&<section className="tx-card tx-email-preview"><h3>Mock approval email generated</h3><p><b>Subject:</b> Your Tradexa Business Account Has Been Verified!</p><p>Congratulations! Your business registration has been successfully verified. Temporary Password: <b>12345678</b>. For security reasons, change this temporary password immediately after first login.</p><small>This is a frontend simulation; no email was sent.</small></section>}</div>;
+  useEffect(()=>{
+    let cancelled=false;
+    adminApi.listUsers({...adminTabs[selected],size:50})
+      .then(page=>{if(!cancelled){setUsers(page.items);setError("");}})
+      .catch(loadError=>{if(!cancelled){setUsers([]);setError(loadError instanceof Error?loadError.message:"Applications could not be loaded.");}});
+    return ()=>{cancelled=true;};
+  },[selected]);
+  const replace=(updated:AdminUser)=>setUsers(list=>list.map(user=>user.id===updated.id?updated:user));
+  const approve=async(user:AdminUser)=>{try{replace(await adminApi.approve(user.id));setApprovalEmail(user.email);setError("");}catch(actionError){setError(actionError instanceof Error?actionError.message:"The application could not be approved.");}};
+  const reject=async(user:AdminUser)=>{const reason=window.prompt(`Reason for rejecting ${user.company||user.name}:`);if(!reason?.trim())return;try{replace(await adminApi.reject(user.id,reason.trim()));setError("");}catch(actionError){setError(actionError instanceof Error?actionError.message:"The application could not be rejected.");}};
+  const rows=users.map(user=>[user.id,`TRX-${user.id.slice(0,4).toUpperCase()}`,user.company||user.name,user.role,localStatus[user.id]||adminStatusLabels[user.verification_status]]);
+  return <div className="tx-page tx-admin"><PageHead eyebrow="ADMINISTRATION" title="Tradexa verification operations" sub="Application review workspace"/><div className="tx-overview-cards">{cards.map(([label,value])=><article className="tx-card" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div><section className="tx-card"><div className="tx-admin-tabs">{Object.keys(adminTabs).map(t=><button className={selected===t?"active":""} onClick={()=>setSelected(t)} key={t}>{t}</button>)}</div>{error&&<p className="tx-error">{error}</p>}<div className="tx-table"><div className="tx-table-row head"><b>Application</b><b>Business</b><b>Type</b><b>Status</b><b>Actions</b></div>{rows.map((row,i)=><div className="tx-table-row" key={row[0]}><span>{row[1]}</span><span>{row[2]}</span><span>{row[3]}</span><span>{row[4]}</span><div><button onClick={()=>void approve(users[i])}>Approve Application</button><button onClick={()=>void reject(users[i])}>Reject Application</button><button onClick={()=>setLocalStatus(v=>({...v,[users[i].id]:"Additional Information"}))}>Request Additional Information</button></div></div>)}</div></section>{approvalEmail&&<section className="tx-card tx-email-preview"><h3>Approval email sent</h3><p><b>Subject:</b> Your Tradexa Business Account Has Been Verified!</p><p>Sent to {approvalEmail}. When they next log in with their password, they'll receive a one-time code by email to finish signing in.</p><small>Requesting additional information is not connected to the server yet.</small></section>}</div>;
 }
 
 function PageHead({eyebrow,title,sub}:{eyebrow:string,title:string,sub:string}){return <div className="tx-page-head"><span>{eyebrow}</span><h1>{title}</h1><p>{sub}</p></div>}
@@ -177,9 +237,11 @@ export function PendingVerification({ role, email, onLogin }: { role: BusinessRo
   return <div className="tx-pending-page"><div className="tx-pending-card"><div className="tx-pending-icon">✓</div><span className="tx-pending-kicker">APPLICATION RECEIVED</span><h1>Your application has been submitted successfully!</h1><p>Thank you for registering with Tradexa. Your account is currently under review. Our team will verify your information within 24 hours.</p><dl><dt>Registered email</dt><dd>{email || "Not available"}</dd><dt>Account type</dt><dd>{role}</dd><dt>Verification status</dt><dd>Pending verification</dd></dl><div className="tx-pending-note"><b>Login access will be provided after verification.</b><p>A verification email or mock OTP will be sent to your registered email address. This frontend prototype does not send email or provide server-side route protection.</p></div><button className="tx-primary" onClick={onLogin}>Return to login</button></div></div>;
 }
 
-export function MockOTPVerification({ email, onVerified, onBack }: { email: string; onVerified: () => void; onBack: () => void }) {
+export function MockOTPVerification({ email, rememberMe = false, onVerified, onBack }: { email: string; rememberMe?: boolean; onVerified: () => void; onBack: () => void }) {
+  const auth = useAuth();
   const [code,setCode]=useState("");
   const [error,setError]=useState("");
-  const verify=(event:React.FormEvent)=>{event.preventDefault();if(code==="123456"){localStorage.setItem("tradexa-verification-status","VERIFIED");setError("");onVerified();}else setError("Invalid mock OTP. Use 123456 for this prototype.");};
-  return <div className="tx-mock-otp"><h2>Verify your approved account</h2><p>A mock approval OTP was sent to <b>{email}</b>. No email or SMS is sent in this frontend-only prototype.</p><form onSubmit={verify}><label>Mock one-time code<input inputMode="numeric" maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,""))} placeholder="123456"/></label>{error&&<p className="tx-error">{error}</p>}<button className="tx-primary" type="submit">Verify and continue</button><button className="tx-secondary" type="button" onClick={onBack}>Back to login</button></form></div>;
+  const [busy,setBusy]=useState(false);
+  const verify=async(event:React.FormEvent)=>{event.preventDefault();if(code.length!==6){setError("Enter the 6-digit code from your email.");return;}setBusy(true);try{await auth.verifyLoginOtp(email,code,rememberMe);setError("");onVerified();}catch(verifyError){setError(verifyError instanceof Error?verifyError.message:"The code could not be verified.");}finally{setBusy(false);}};
+  return <div className="tx-mock-otp"><h2>Verify your approved account</h2><p>We sent a 6-digit code to <b>{email}</b>. It expires in 10 minutes.</p><form onSubmit={verify}><label>One-time code<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,""))} placeholder="6-digit code"/></label>{error&&<p className="tx-error">{error}</p>}<button className="tx-primary" type="submit" disabled={busy}>Verify and continue</button><button className="tx-secondary" type="button" onClick={onBack}>Back to login</button></form></div>;
 }

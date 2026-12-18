@@ -1,0 +1,5 @@
+{{ intro }}
+
+Your code: {{ code }}
+
+This code expires in {{ minutes }} minutes and can be used once. Never share it with anyone, including Tradexa staff.

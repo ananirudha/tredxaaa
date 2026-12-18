@@ -1,0 +1,51 @@
+# Local stack: Postgres 16, Mailpit (catches all mail) and the API.
+#   docker compose up -d --build
+# The API runs "alembic upgrade head" on start. Secrets come from backend/.env.
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: tradexa
+      POSTGRES_PASSWORD: tradexa
+      POSTGRES_DB: tradexa
+    ports:
+      # Set DB_PORT if something else (e.g. a Homebrew Postgres) already uses 5432.
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/docker/init-test-db.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tradexa -d tradexa"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # web UI
+
+  api:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tradexa:tradexa@db:5432/tradexa
+      TEST_DATABASE_URL: postgresql+asyncpg://tradexa:tradexa@db:5432/tradexa_test
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  uploads:
