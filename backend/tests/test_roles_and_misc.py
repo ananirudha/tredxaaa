@@ -136,3 +136,34 @@ async def test_google_never_grants_staff_role(
 ) -> None:
     response = await client.post("/api/auth/google", json={"credential": "x" * 40})
     assert response.json()["role"] == "Importer"
+
+
+def test_db_session_commits_before_response_is_sent() -> None:
+    """FastAPI's default "request" scope would run get_db's commit after the response."""
+    from typing import get_args
+
+    from app.core.deps import DbSession
+
+    depends = get_args(DbSession)[1]
+    assert depends.scope == "function"
+
+
+async def test_commit_failure_is_reported_to_client(
+    client: httpx.AsyncClient, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app import db as app_db
+
+    await make_user(db)
+    headers = await auth_headers(client)
+
+    async def failing_commit(session: AsyncSession) -> None:
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(app_db, "_commit", failing_commit)
+    from app.main import app
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as raw:
+        response = await raw.patch("/api/users/me", json={"company": "X"}, headers=headers)
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "INTERNAL_ERROR"

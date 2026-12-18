@@ -17,7 +17,9 @@ from app.models.enums import STAFF_ROLES, VerificationStatus
 from app.schemas.common import RoleDisplay, role_from_display
 from app.services.auth_service import ClientInfo
 
-DbSession = Annotated[AsyncSession, Depends(get_db)]
+# scope="function": commit (and its after-commit hooks) before the response is sent, so a
+# client never sees 200 for data that is not committed yet, and commit errors reach it.
+DbSession = Annotated[AsyncSession, Depends(get_db, scope="function")]
 
 _bearer = HTTPBearer(auto_error=False)
 
