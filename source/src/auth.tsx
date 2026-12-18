@@ -42,7 +42,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     onSessionChange((session) => setUserState(session?.user ?? null));
     // Restore the session from the refresh cookie (shared promise, safe under StrictMode).
-    void refreshSession().finally(() => setRestoring(false));
+    // An account still awaiting verification is not restored: a reload returns it to the login page.
+    void refreshSession()
+      .then(async (session) => {
+        const u = session?.user;
+        const awaitingReview = u?.verification_status === "PENDING_VERIFICATION"
+          && u.role !== "Administrator" && u.role !== "Developer";
+        if (!awaitingReview) return;
+        try { await authApi.logout(); } catch { /* the local session is cleared regardless */ }
+        setSession(null);
+      })
+      .finally(() => setRestoring(false));
     return () => onSessionChange(null);
   }, []);
 

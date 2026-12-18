@@ -756,6 +756,11 @@ export default function App() {
         <h2 id="verification-lock-title">Verification in progress</h2>
         <p>Your account and submitted business documents are currently under verification. This process may take up to 24 hours.</p>
         <div className="verification-lock-note">Dashboard access is temporarily locked until verification is completed.</div>
+        <button className="primary full verification-lock-home" type="button" onClick={async () => {
+          setPage("Overview");
+          setMenu(false);
+          await auth.logout();
+        }}>Return to home page</button>
       </div>
     </div>}
     <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)} onLogout={async () => {
