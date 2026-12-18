@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-type VerificationStatus = "Verified" | "Issues Found" | "Processing" | "Pending Review";
+export type VerificationStatus = "Verified" | "Issues Found" | "Processing" | "Pending Review";
 type ReviewStatus = "Awaiting payment" | "Assigned" | "In review" | "Completed" | "Cancelled";
 
 type Correction = {
@@ -66,7 +66,7 @@ type UploadCard = {
   error?: string;
 };
 
-type VerificationDocument = {
+export type VerificationDocument = {
   id: string;
   type: string;
   importRequestId: string;
@@ -106,7 +106,7 @@ const DOCUMENT_TYPES = [
   "Import Permit / NOC",
   "Other",
 ];
-const REQUIRED_DOCUMENT_TYPES = DOCUMENT_TYPES.filter((type) => type !== "Other");
+export const REQUIRED_DOCUMENT_TYPES = DOCUMENT_TYPES.filter((type) => type !== "Other");
 const DATABASE_NAME = "tradexa-document-verification";
 const DATABASE_VERSION = 1;
 const STORE_NAME = "workspaces";
@@ -127,7 +127,10 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-async function loadWorkspaceDocuments(workspaceId: string): Promise<WorkspaceDocuments> {
+/** Other open tabs (for example an assigned C&F agent's) re-read documents when this fires. */
+export const DOCUMENTS_CHANGED_CHANNEL = "tradexa-documents-changed";
+
+export async function loadWorkspaceDocuments(workspaceId: string): Promise<WorkspaceDocuments> {
   const database = await openDatabase();
   return new Promise((resolve, reject) => {
     const request = database.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(workspaceId);
@@ -151,7 +154,14 @@ async function saveWorkspaceDocuments(workspaceId: string, workspace: WorkspaceD
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, "readwrite");
     transaction.objectStore(STORE_NAME).put(workspace, workspaceId);
-    transaction.oncomplete = () => resolve();
+    transaction.oncomplete = () => {
+      if (typeof BroadcastChannel !== "undefined") {
+        const channel = new BroadcastChannel(DOCUMENTS_CHANGED_CHANNEL);
+        channel.postMessage({ workspaceId });
+        channel.close();
+      }
+      resolve();
+    };
     transaction.onerror = () => reject(transaction.error ?? new Error("Document changes could not be saved."));
     transaction.onabort = () => reject(transaction.error ?? new Error("Document changes could not be saved."));
   });
@@ -293,7 +303,11 @@ function RemoveIcon() {
   return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6"/></svg>;
 }
 
-export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId: string; onFindAgent: () => void }) {
+function LockIcon() {
+  return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>;
+}
+
+export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId: string; onFindAgent: (importRequestId: string) => void }) {
   const [documents, setDocuments] = useState<VerificationDocument[]>([]);
   const [missingDocuments, setMissingDocuments] = useState<MissingDocument[]>([]);
   const [selectedIssue, setSelectedIssue] = useState<{ documentId: string; issueId: string }>();
@@ -372,6 +386,27 @@ export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId
   const isUploading = uploadCards.some((card) => card.status === "Uploading");
   const hasQueuedUploads = uploadCards.some((card) => card.status === "Ready");
   const hasSubmitted = requestDocuments.some((document) => document.submittedAt || document.verificationId || document.status === "Verified" || document.status === "Issues Found" || document.status === "Processing");
+
+  // Find C&F Agent unlocks only when the verification service has returned "Verified" for every
+  // current document of this request. Uploading or replacing a file resets it to Pending Review,
+  // so new or replaced documents lock the button again until they are re-verified.
+  const agentAccessBlocker = ((): string | undefined => {
+    const reference = importRequestId.trim();
+    if (!reference) return "Enter the import request reference, upload its documents and submit them for AI verification.";
+    if (missingRequiredTypes.length > 0) return `Upload the remaining required documents (${missingRequiredTypes.length}), then submit them for AI verification.`;
+    const reportedMissing = missingDocuments.filter((item) => item.importRequestId === reference).map((item) => item.type);
+    if (reportedMissing.length > 0) return `The verification service reported missing documents: ${reportedMissing.join(", ")}.`;
+    if (requestDocuments.some((document) => document.status === "Processing")) return "AI verification is in progress.";
+    const withIssues = requestDocuments.filter((document) => document.status === "Issues Found").length;
+    if (withIssues > 0) return `Verification found issues in ${withIssues} document${withIssues === 1 ? "" : "s"}. Resolve them and verify again.`;
+    const unverified = requestDocuments.filter((document) => document.status !== "Verified");
+    if (unverified.length === 0) return undefined;
+    if (!VERIFICATION_ENDPOINT) return "The AI verification service is not connected, so documents cannot be verified yet.";
+    const changedAfterVerification = unverified.some((document) => document.submittedAt || document.verificationId || (document.history?.length ?? 0) > 0);
+    return changedAfterVerification
+      ? "Documents were added or replaced after verification. Submit them for AI verification again."
+      : "Submit the uploaded documents for AI verification.";
+  })();
 
   const updateDocument = (id: string, update: (document: VerificationDocument) => VerificationDocument) => {
     setDocuments((current) => current.map((document) => document.id === id ? update(document) : document));
@@ -885,10 +920,15 @@ export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId
           })}</tbody>
         </table></div>}
     </section>
-    {hasSubmitted && <section className="verification-next-step">
-      <div><span className="eyebrow">NEXT STEP</span><h2>Continue with a clearing & forwarding agent</h2><p>Open the existing C&F Agents section to find an agent or continue with your existing assignment.</p></div>
-      <button className="primary" onClick={onFindAgent}>Find C&amp;F Agent</button>
-    </section>}
+    {agentAccessBlocker
+      ? <section className="verification-next-step locked" aria-live="polite">
+        <div><span className="eyebrow">NEXT STEP</span><h2><LockIcon/>Complete document verification to access C&amp;F Agents.</h2><p>{agentAccessBlocker}</p></div>
+        <button className="primary" disabled aria-disabled="true"><LockIcon/>Find C&amp;F Agent</button>
+      </section>
+      : <section className="verification-next-step" aria-live="polite">
+        <div><span className="eyebrow">NEXT STEP</span><h2>Continue with a clearing & forwarding agent</h2><p>Open the existing C&F Agents section to find an agent or continue with your existing assignment.</p></div>
+        <button className="primary" onClick={() => onFindAgent(importRequestId.trim())}>Find C&amp;F Agent</button>
+      </section>}
 
     {selectedIssueInfo && <div className="modal-backdrop" onClick={() => { setSelectedIssue(undefined); setSuggestion(undefined); }}><section className="modal verification-issue-modal" role="dialog" aria-modal="true" aria-labelledby="verification-issue-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-top"><div><span className="kicker">DOCUMENT ISSUE</span><h2 id="verification-issue-title">{selectedIssueInfo.issue.field}</h2></div><button aria-label="Close issue details" onClick={() => { setSelectedIssue(undefined); setSuggestion(undefined); }}>×</button></div>

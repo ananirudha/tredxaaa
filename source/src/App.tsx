@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
+import { CfWorkspace } from "./CfWorkspace";
 import { DocumentVerification } from "./DocumentVerification";
+import { AssignAgentModal, ImporterClearanceProgress } from "./ImporterClearance";
+import { caseId, getCase, readAssignmentRecord } from "./clearanceStore";
 import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
 import { authApi, isOtpRequired, usersApi, type Role, type TokenResponse } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
@@ -98,7 +101,6 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Overview", page: "Overview", icon: "grid" }, { label: "Find Exporters", page: "Marketplace", icon: "search" },
     { label: "Import Requests", page: "Orders", icon: "file" }, { label: "Orders", page: "Orders", icon: "box" },
     { label: "Document Center", page: "Documents", icon: "file" }, { label: "Find C&F Agents", page: "Agents", icon: "users" },
-    { label: "Clearance Management", page: "Clearance", icon: "shield" },
     { label: "Shipment Tracking", page: "Shipments", icon: "truck" }, { label: "Messages", page: "Messages", icon: "chat" },
     { label: "Compliance AI", page: "Compliance", icon: "shield" },
     { label: "Business Verification", page: "Business Verification", icon: "shield" },
@@ -330,24 +332,25 @@ function Clearance() {
 }
 
 const agents = [
-  { initials: "EC", name: "Eastern C&F Associates", location: "Chattogram Port", rating: "4.8", reviews: 126, price: "৳25,000–৳45,000", basis: "per standard consignment", specialties: ["Textiles", "Machinery", "Sea freight"], response: "Usually responds in 35 min", review: "Clear communication and careful document review throughout our last clearance." },
-  { initials: "BC", name: "Bay Clearing Solutions", location: "Chattogram & Mongla", rating: "4.6", reviews: 84, price: "৳18,000–৳38,000", basis: "per consignment", specialties: ["Raw materials", "Food products", "Customs"], response: "Usually responds in 1 hour", review: "The team identified a missing certificate before submission and kept us updated." },
-  { initials: "GL", name: "Greenline Logistics & C&F", location: "Dhaka ICD & Airport", rating: "4.5", reviews: 61, price: "৳15,000–৳32,000", basis: "per air or ICD shipment", specialties: ["Air freight", "Electronics", "Express clearance"], response: "Usually responds in 2 hours", review: "Responsive service and transparent updates during an urgent air shipment." },
+  { id: "eastern-cf", initials: "EC", name: "Eastern C&F Associates", location: "Chattogram Port", rating: "4.8", reviews: 126, price: "৳25,000–৳45,000", basis: "per standard consignment", specialties: ["Textiles", "Machinery", "Sea freight"], response: "Usually responds in 35 min", review: "Clear communication and careful document review throughout our last clearance." },
+  { id: "bay-clearing", initials: "BC", name: "Bay Clearing Solutions", location: "Chattogram & Mongla", rating: "4.6", reviews: 84, price: "৳18,000–৳38,000", basis: "per consignment", specialties: ["Raw materials", "Food products", "Customs"], response: "Usually responds in 1 hour", review: "The team identified a missing certificate before submission and kept us updated." },
+  { id: "greenline-cf", initials: "GL", name: "Greenline Logistics & C&F", location: "Dhaka ICD & Airport", rating: "4.5", reviews: 61, price: "৳15,000–৳32,000", basis: "per air or ICD shipment", specialties: ["Air freight", "Electronics", "Express clearance"], response: "Usually responds in 2 hours", review: "Responsive service and transparent updates during an urgent air shipment." },
 ];
 
-// An existing C&F assignment (if any) is kept in localStorage under "tradexa-cf-assignment";
-// when present the importer goes to that assignment instead of assigning an agent again.
-function hasAssignedAgent(): boolean {
-  try {
-    const saved = JSON.parse(window.localStorage.getItem("tradexa-cf-assignment") ?? "null") as { status?: unknown; agentId?: unknown } | null;
-    return saved?.status === "assigned" && typeof saved.agentId === "string" && saved.agentId.length > 0;
-  } catch {
-    return false;
-  }
+// Where the Document Center's "Find C&F Agent" button leads for one import request: the
+// existing assignment when this request already has an agent (or the importer assigned one
+// before assignments were linked to requests), otherwise the Find C&F Agents section.
+async function agentPageForRequest(importerWorkspaceId: string, importRequestId: string): Promise<Page> {
+  const linked = importRequestId ? await getCase(caseId(importerWorkspaceId, importRequestId)).catch(() => undefined) : undefined;
+  if (linked) return "Clearance";
+  const saved = readAssignmentRecord();
+  const unlinkedEarlier = saved && !saved.caseId && (!saved.importerWorkspaceId || saved.importerWorkspaceId === importerWorkspaceId);
+  return unlinkedEarlier ? "Clearance" : "Agents";
 }
 
-function Agents({ go }: { go: (p: Page) => void }) {
+function Agents({ go, importer }: { go: (p: Page) => void; importer?: { workspaceId: string; name: string } }) {
   const [shortlisted, setShortlisted] = useState<number[]>([]);
+  const [assigning, setAssigning] = useState<(typeof agents)[number]>();
   return <>
     <PageTitle eyebrow="C&F AGENT MARKETPLACE" title="Find a clearing & forwarding agent" sub="Compare service areas, client feedback, and indicative working price ranges before requesting a proposal." action={<button className="primary"><Icon name="file" size={16}/>Post clearance request</button>}/>
     <div className="agent-search"><div><Icon name="search"/><input placeholder="Search agent, port, or specialization"/></div><button>Chattogram Port⌄</button><button>All specializations⌄</button><button>Price range⌄</button><button className="primary">Find agents</button></div>
@@ -359,9 +362,10 @@ function Agents({ go }: { go: (p: Page) => void }) {
         <div className="agent-metrics"><div className="rating-block"><strong><span>★</span> {agent.rating}</strong><button>{agent.reviews} client reviews</button></div><div><span>Indicative price range</span><strong>{agent.price}</strong><small>{agent.basis}</small></div><div><span>Response time</span><strong>{agent.response}</strong><small>Based on recent platform activity</small></div></div>
         <div className="agent-specialties">{agent.specialties.map((item) => <span key={item}>{item}</span>)}</div>
         <div className="review-preview"><div className="review-stars">★★★★★</div><p>“{agent.review}”</p><span>Verified platform client · service completed</span></div>
-        <div className="agent-market-actions"><button className="secondary">View profile & reviews</button><button className="primary" onClick={() => go("Messages")}><Icon name="chat" size={15}/>Request a proposal</button></div>
+        <div className="agent-market-actions"><button className="secondary">View profile & reviews</button>{importer && <button className="secondary" onClick={() => setAssigning(agent)}><Icon name="shield" size={15}/>Assign & authorize</button>}<button className="primary" onClick={() => go("Messages")}><Icon name="chat" size={15}/>Request a proposal</button></div>
       </article>)}
     </div>
+    {assigning && importer && <AssignAgentModal agentId={assigning.id} agentName={assigning.name} importerWorkspaceId={importer.workspaceId} importerName={importer.name} onClose={() => setAssigning(undefined)} onOpenAssignment={() => { setAssigning(undefined); go("Clearance"); }}/>}
     <div className="price-disclaimer"><Icon name="alert" size={17}/><p><strong>About pricing and reviews:</strong> Price ranges are indicative estimates submitted by agents and may change based on cargo, port charges, duties, inspections, storage, and service scope. Ratings reflect platform client feedback and are not a guarantee of future performance.</p></div>
   </>;
 }
@@ -766,6 +770,7 @@ export default function App() {
   const userName = user.name || "Tradexa User";
   const photo = auth.photo;
   const pendingVerification = user.verification_status === "PENDING_VERIFICATION";
+  const importerWorkspaceId = `importer:${user.id}`;
   const verificationLocked = pendingVerification && !isDeveloper && role !== "Administrator";
   return <div className={`app-shell${verificationLocked ? " verification-lock-active" : ""}`}>
     {verificationLocked && <div className="verification-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="verification-lock-title">
@@ -792,12 +797,17 @@ export default function App() {
     <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={setPage}/><main>
       {page === "Overview" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && !isDeveloper && role !== "Administrator"}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
-      {page === "Agents" && <Agents go={setPage}/>}
+      {page === "Agents" && <Agents go={setPage} importer={role === "Importer" ? { workspaceId: importerWorkspaceId, name: user.company || userName } : undefined}/>}
       {page === "Documents" && (role === "Importer"
-        ? <DocumentVerification workspaceId={`importer:${user.id}`} onFindAgent={() => setPage(hasAssignedAgent() ? "Clearance" : "Agents")}/>
+        ? <DocumentVerification workspaceId={importerWorkspaceId} onFindAgent={(importRequestId) => { void agentPageForRequest(importerWorkspaceId, importRequestId).then(setPage); }}/>
+        : role === "C&F Agent" ? <CfWorkspace agentName={userName} initialStep={1}/>
         : <Documents/>)}
       {page === "Shipments" && <Shipments/>}
-      {page === "Clearance" && <Clearance/>}
+      {page === "Clearance" && (role === "C&F Agent"
+        ? <CfWorkspace agentName={userName}/>
+        : role === "Importer"
+          ? <><PageTitle eyebrow="ASSIGNED C&F AGENT" title="Your C&F agent" sub="Agent details and customs clearance progress for each import request."/><ImporterClearanceProgress importerWorkspaceId={importerWorkspaceId} onFindAgent={() => setPage("Agents")}/></>
+          : <Clearance/>)}
       {page === "Messages" && <Messages/>}
       {page === "Notifications" && <Notifications go={setPage}/>}
       {page === "Compliance" && <Compliance/>}
