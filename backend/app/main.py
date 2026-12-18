@@ -17,7 +17,7 @@ from app.core.logging import (
 )
 from app.core.rate_limit import limiter
 from app.db import engine
-from app.routers import health
+from app.routers import admin, auth, health, users
 
 
 @asynccontextmanager
@@ -45,7 +45,7 @@ def create_app() -> FastAPI:
     app.state.limiter = limiter
     register_exception_handlers(app)
 
-    for router in (health.router,):
+    for router in (health.router, auth.router, users.router, admin.router):
         app.include_router(router, prefix="/api")
 
     # Added last = runs first: request id wraps everything, so even 413s carry an id.
