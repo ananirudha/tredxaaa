@@ -173,10 +173,14 @@ function Header({ role, userName, photo, onMenu, onNavigate }: { role: Role; use
   </header>;
 }
 
-function Sidebar({ role, page, setPage, open, close, onLogout }: { role: Role; page: Page; setPage: (p: Page) => void; open: boolean; close: () => void; onLogout: () => void }) {
+const developerViewRoles: Role[] = ["Developer", "Importer", "Exporter", "C&F Agent"];
+
+function Sidebar({ role, page, setPage, open, close, onLogout, onViewAs }: { role: Role; page: Page; setPage: (p: Page) => void; open: boolean; close: () => void; onLogout: () => void; onViewAs?: (role: Role) => void }) {
   return <aside className={`sidebar ${open ? "open" : ""}`}>
     <button className="logo" onClick={() => setPage("Overview")}><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></button>
-    <div className="workspace-label"><span>WORKSPACE</span><strong>{role}</strong></div>
+    {onViewAs
+      ? <label className="workspace-label workspace-switch"><span>VIEW DASHBOARD AS</span><select value={role} onChange={(event) => { onViewAs(event.target.value as Role); close(); }}>{developerViewRoles.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
+      : <div className="workspace-label"><span>WORKSPACE</span><strong>{role}</strong></div>}
     <nav>
       {roleNavigation[role].map((item, i) => <button key={i} className={page === item.page ? "active" : ""} onClick={() => { setPage(item.page); close(); }}><Icon name={item.icon}/><span>{item.label}</span>{item.label === "Messages" && <em>3</em>}</button>)}
     </nav>
@@ -736,6 +740,7 @@ export default function App() {
   const [registration, setRegistration] = useState<RegistrationDraft | null>(null);
   const [page, setPage] = useState<Page>("Overview");
   const [menu, setMenu] = useState(false);
+  const [viewAs, setViewAs] = useState<Role>("Developer");
   const publicPage = window.location.pathname === "/about" ? "about" : window.location.pathname === "/contact" ? "contact" : null;
   if (publicPage) return <PublicInfoPage page={publicPage}/>;
   if (registration) return <RegistrationFlow initialRole={registration.role as BusinessRole} draft={registration} onComplete={() => { setRegistration(null); setPage("Overview"); }}/>;
@@ -743,11 +748,13 @@ export default function App() {
   const user = auth.user;
   if (!user) return <AuthPage onRegister={(draft) => setRegistration(draft)}/>;
   if (user.must_change_password) return <ChangePassword onComplete={()=>{setPage("Overview");}}/>;
-  const role = user.role;
+  // Developers can preview the other workspaces; this only changes what the UI shows, not API permissions.
+  const isDeveloper = user.role === "Developer";
+  const role = isDeveloper ? viewAs : user.role;
   const userName = user.name || "Tradexa User";
   const photo = auth.photo;
   const pendingVerification = user.verification_status === "PENDING_VERIFICATION";
-  const verificationLocked = pendingVerification && role !== "Administrator" && role !== "Developer";
+  const verificationLocked = pendingVerification && !isDeveloper && role !== "Administrator";
   return <div className={`app-shell${verificationLocked ? " verification-lock-active" : ""}`}>
     {verificationLocked && <div className="verification-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="verification-lock-title">
       <div className="verification-lock-dialog">
@@ -763,14 +770,15 @@ export default function App() {
         }}>Return to home page</button>
       </div>
     </div>}
-    <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)} onLogout={async () => {
+    <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)} onViewAs={isDeveloper ? (next) => { setViewAs(next); setPage("Overview"); } : undefined} onLogout={async () => {
       setPage("Overview");
       setMenu(false);
+      setViewAs("Developer");
       await auth.logout();
     }}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
     <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={setPage}/><main>
-      {page === "Overview" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && role !== "Administrator" && role !== "Developer"}/>}
+      {page === "Overview" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && !isDeveloper && role !== "Administrator"}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
       {page === "Documents" && <Documents/>}
