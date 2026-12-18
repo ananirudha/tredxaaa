@@ -134,7 +134,8 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Documents", page: "Documents", icon: "file" }, { label: "Clearance", page: "Clearance", icon: "shield" },
     { label: "Shipments", page: "Shipments", icon: "truck" }, { label: "Messages", page: "Messages", icon: "chat" },
     { label: "Compliance", page: "Compliance", icon: "shield" }, { label: "Business Verification", page: "Business Verification", icon: "shield" },
-    { label: "Renewal", page: "Renewal", icon: "file" }, { label: "Application Admin", page: "Admin", icon: "shield" },
+    { label: "Verification Status", page: "Verification Status", icon: "shield" }, { label: "Renewal", page: "Renewal", icon: "file" },
+    { label: "Application Admin", page: "Admin", icon: "shield" },
   ],
 };
 
@@ -483,9 +484,9 @@ function AuthPage({ onContinue, onRegister, onDeveloperLogin }: { onContinue: (n
   const [showIntro, setShowIntro] = useState(true);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
-  const [loginEmail, setLoginEmail] = useState("");
+  const [loginEmail, setLoginEmail] = useState("developer@tradexa.local");
   const [registerEmail, setRegisterEmail] = useState("");
-  const [loginPassword, setLoginPassword] = useState("");
+  const [loginPassword, setLoginPassword] = useState("TradexaDev!2026");
   const [registerPassword, setRegisterPassword] = useState("");
   const [accountRole, setAccountRole] = useState<Role>("Importer");
   const [forgotPassword, setForgotPassword] = useState(false);

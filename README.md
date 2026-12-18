@@ -35,6 +35,20 @@ The provided development account is:
 
 Do not commit `.dev/` or expose `TRADexa_DEV_PASSWORD` through `VITE_` variables. The Vite middleware is attached only to `vite` development serving and is unavailable in production builds/previews. Ordinary registration cannot assign `DEVELOPER`.
 
+### Access the developer account from the local network
+Start Vite bound to all interfaces:
+
+```sh
+cd source
+pnpm dev --host 0.0.0.0
+```
+
+On another device on the same network, open the `Network` URL printed by Vite (normally `http://<this-machine-ip>:8443/`) and sign in with the developer email and the password used when seeding `.dev/tradexa-developer.json`. The machine hosting Vite must remain running and reachable, and the `.dev/` account must exist on that machine. This is development-network access only; it is not internet or production deployment.
+
+The developer role can open all application dashboard sections, including Application Admin and Verification Status, plus Notifications and Settings.
+
+For access from a deployed or internet URL, implement the credentials through a secure backend/authentication provider and set its session-cookie and authorization policy. The development-only `__tradexa_dev` middleware and ignored `.dev/` account must not be used as production authentication.
+
 ## Google sign-in scaffold
 Copy `source/.env.example` to `source/.env.local` and set `VITE_GOOGLE_CLIENT_ID` to the Google OAuth web client ID. The Google button posts the returned identity credential as JSON (`{ "credential": "..." }`) to `VITE_GOOGLE_AUTH_ENDPOINT` (default: `/api/auth/google`). The API must verify the Google credential server-side and return `{ "name": "...", "email": "...", "role": "Importer" }` with a supported role. Until that API and OAuth client are configured, Google sign-in is unavailable.
 
