@@ -422,16 +422,17 @@ def _google_names(claims: dict[str, Any], email: str) -> tuple[str, str]:
 # ---- passwords -------------------------------------------------------------
 
 
-FORGOT_MESSAGE = (
-    "If an account exists for that email, we've sent a 6-digit reset code. "
-    "It expires in 10 minutes."
-)
+FORGOT_MESSAGE = "We've sent a 6-digit reset code to your email. It expires in 10 minutes."
+ACCOUNT_NOT_FOUND = "No account is registered with this email address."
 
 
 async def forgot_password(db: AsyncSession, email: str, client: ClientInfo) -> None:
+    # Only registered, active accounts can reset a password. Registration already reports
+    # EMAIL_TAKEN, so a neutral answer here would not hide which emails exist; the
+    # per-email and per-IP rate limits on this endpoint still slow down probing.
     user = await user_service.get_by_email(db, email)
     if user is None or not user.is_active:
-        return
+        raise AppError(404, "ACCOUNT_NOT_FOUND", ACCOUNT_NOT_FOUND, {"email": ACCOUNT_NOT_FOUND})
     if await otp_service.issue(db, email, OtpPurpose.PASSWORD_RESET, user_id=user.id):
         audit_service.record(
             db, "auth.password_reset_requested", target_user_id=user.id, ip=client.ip

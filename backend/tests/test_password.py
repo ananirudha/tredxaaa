@@ -6,17 +6,34 @@ from app.models import AuditLog, RefreshToken
 from tests.conftest import PASSWORD, Mailbox, bearer, login, make_user
 
 
-async def test_forgot_password_is_neutral(
+async def test_forgot_password_sends_code_to_registered_email(
     client: httpx.AsyncClient, db: AsyncSession, mailbox: Mailbox
 ) -> None:
     await make_user(db)
-    known = await client.post("/api/auth/password/forgot", json={"email": "user@example.com"})
-    unknown = await client.post("/api/auth/password/forgot", json={"email": "ghost@example.com"})
-    assert known.status_code == unknown.status_code == 200
-    assert known.json() == unknown.json()
-    assert "If an account exists" in known.json()["message"]
+    response = await client.post("/api/auth/password/forgot", json={"email": "user@example.com"})
+    assert response.status_code == 200, response.text
+    assert "sent a 6-digit reset code" in response.json()["message"]
     assert mailbox.count("user@example.com") == 1
+
+
+async def test_forgot_password_rejects_unregistered_email(
+    client: httpx.AsyncClient, db: AsyncSession, mailbox: Mailbox
+) -> None:
+    response = await client.post("/api/auth/password/forgot", json={"email": "ghost@example.com"})
+    assert response.status_code == 404
+    body = response.json()
+    assert body["error"]["code"] == "ACCOUNT_NOT_FOUND"
+    assert body["error"]["message"] == "No account is registered with this email address."
     assert mailbox.count("ghost@example.com") == 0
+
+
+async def test_forgot_password_rejects_deactivated_account(
+    client: httpx.AsyncClient, db: AsyncSession, mailbox: Mailbox
+) -> None:
+    await make_user(db, is_active=False)
+    response = await client.post("/api/auth/password/forgot", json={"email": "user@example.com"})
+    assert response.status_code == 404
+    assert mailbox.count("user@example.com") == 0
 
 
 async def test_reset_password_flow(

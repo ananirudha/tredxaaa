@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DocumentVerification } from "./DocumentVerification";
 import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
 import { authApi, isOtpRequired, usersApi, type Role, type TokenResponse } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
@@ -173,10 +174,14 @@ function Header({ role, userName, photo, onMenu, onNavigate }: { role: Role; use
   </header>;
 }
 
-function Sidebar({ role, page, setPage, open, close, onLogout }: { role: Role; page: Page; setPage: (p: Page) => void; open: boolean; close: () => void; onLogout: () => void }) {
+const developerViewRoles: Role[] = ["Developer", "Importer", "Exporter", "C&F Agent"];
+
+function Sidebar({ role, page, setPage, open, close, onLogout, onViewAs }: { role: Role; page: Page; setPage: (p: Page) => void; open: boolean; close: () => void; onLogout: () => void; onViewAs?: (role: Role) => void }) {
   return <aside className={`sidebar ${open ? "open" : ""}`}>
     <button className="logo" onClick={() => setPage("Overview")}><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></button>
-    <div className="workspace-label"><span>WORKSPACE</span><strong>{role}</strong></div>
+    {onViewAs
+      ? <label className="workspace-label workspace-switch"><span>VIEW DASHBOARD AS</span><select value={role} onChange={(event) => { onViewAs(event.target.value as Role); close(); }}>{developerViewRoles.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
+      : <div className="workspace-label"><span>WORKSPACE</span><strong>{role}</strong></div>}
     <nav>
       {roleNavigation[role].map((item, i) => <button key={i} className={page === item.page ? "active" : ""} onClick={() => { setPage(item.page); close(); }}><Icon name={item.icon}/><span>{item.label}</span>{item.label === "Messages" && <em>3</em>}</button>)}
     </nav>
@@ -329,6 +334,17 @@ const agents = [
   { initials: "BC", name: "Bay Clearing Solutions", location: "Chattogram & Mongla", rating: "4.6", reviews: 84, price: "৳18,000–৳38,000", basis: "per consignment", specialties: ["Raw materials", "Food products", "Customs"], response: "Usually responds in 1 hour", review: "The team identified a missing certificate before submission and kept us updated." },
   { initials: "GL", name: "Greenline Logistics & C&F", location: "Dhaka ICD & Airport", rating: "4.5", reviews: 61, price: "৳15,000–৳32,000", basis: "per air or ICD shipment", specialties: ["Air freight", "Electronics", "Express clearance"], response: "Usually responds in 2 hours", review: "Responsive service and transparent updates during an urgent air shipment." },
 ];
+
+// An existing C&F assignment (if any) is kept in localStorage under "tradexa-cf-assignment";
+// when present the importer goes to that assignment instead of assigning an agent again.
+function hasAssignedAgent(): boolean {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem("tradexa-cf-assignment") ?? "null") as { status?: unknown; agentId?: unknown } | null;
+    return saved?.status === "assigned" && typeof saved.agentId === "string" && saved.agentId.length > 0;
+  } catch {
+    return false;
+  }
+}
 
 function Agents({ go }: { go: (p: Page) => void }) {
   const [shortlisted, setShortlisted] = useState<number[]>([]);
@@ -736,6 +752,7 @@ export default function App() {
   const [registration, setRegistration] = useState<RegistrationDraft | null>(null);
   const [page, setPage] = useState<Page>("Overview");
   const [menu, setMenu] = useState(false);
+  const [viewAs, setViewAs] = useState<Role>("Developer");
   const publicPage = window.location.pathname === "/about" ? "about" : window.location.pathname === "/contact" ? "contact" : null;
   if (publicPage) return <PublicInfoPage page={publicPage}/>;
   if (registration) return <RegistrationFlow initialRole={registration.role as BusinessRole} draft={registration} onComplete={() => { setRegistration(null); setPage("Overview"); }}/>;
@@ -743,11 +760,13 @@ export default function App() {
   const user = auth.user;
   if (!user) return <AuthPage onRegister={(draft) => setRegistration(draft)}/>;
   if (user.must_change_password) return <ChangePassword onComplete={()=>{setPage("Overview");}}/>;
-  const role = user.role;
+  // Developers can preview the other workspaces; this only changes what the UI shows, not API permissions.
+  const isDeveloper = user.role === "Developer";
+  const role = isDeveloper ? viewAs : user.role;
   const userName = user.name || "Tradexa User";
   const photo = auth.photo;
   const pendingVerification = user.verification_status === "PENDING_VERIFICATION";
-  const verificationLocked = pendingVerification && role !== "Administrator" && role !== "Developer";
+  const verificationLocked = pendingVerification && !isDeveloper && role !== "Administrator";
   return <div className={`app-shell${verificationLocked ? " verification-lock-active" : ""}`}>
     {verificationLocked && <div className="verification-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="verification-lock-title">
       <div className="verification-lock-dialog">
@@ -763,17 +782,20 @@ export default function App() {
         }}>Return to home page</button>
       </div>
     </div>}
-    <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)} onLogout={async () => {
+    <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)} onViewAs={isDeveloper ? (next) => { setViewAs(next); setPage("Overview"); } : undefined} onLogout={async () => {
       setPage("Overview");
       setMenu(false);
+      setViewAs("Developer");
       await auth.logout();
     }}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
     <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={setPage}/><main>
-      {page === "Overview" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && role !== "Administrator" && role !== "Developer"}/>}
+      {page === "Overview" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && !isDeveloper && role !== "Administrator"}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
-      {page === "Documents" && <Documents/>}
+      {page === "Documents" && (role === "Importer"
+        ? <DocumentVerification workspaceId={`importer:${user.id}`} onFindAgent={() => setPage(hasAssignedAgent() ? "Clearance" : "Agents")}/>
+        : <Documents/>)}
       {page === "Shipments" && <Shipments/>}
       {page === "Clearance" && <Clearance/>}
       {page === "Messages" && <Messages/>}
