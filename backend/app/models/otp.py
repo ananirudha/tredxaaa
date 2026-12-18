@@ -11,7 +11,9 @@ from app.models.enums import OtpPurpose
 
 class EmailOtp(Base):
     __tablename__ = "email_otps"
-    __table_args__ = (Index("ix_email_otps_email_purpose_created", "email", "purpose", "created_at"),)
+    __table_args__ = (
+        Index("ix_email_otps_email_purpose_created", "email", "purpose", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(CITEXT)

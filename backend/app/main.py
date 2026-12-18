@@ -1,8 +1,66 @@
+"""FastAPI app factory."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import structlog
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.config import get_settings
+from app.core.errors import register_exception_handlers
+from app.core.logging import (
+    BodySizeLimitMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+    configure_logging,
+)
+from app.core.rate_limit import limiter
+from app.db import engine
+from app.routers import health
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    structlog.get_logger(__name__).info("startup", env=settings.ENV)
+    yield
+    await engine.dispose()
 
 
 def create_app() -> FastAPI:
-    return FastAPI(title="Tradexa API")
+    settings = get_settings()  # fails fast if required secrets are missing or short
+    configure_logging(settings.LOG_LEVEL)
+
+    docs = not settings.is_production
+    app = FastAPI(
+        title="Tradexa API",
+        version=settings.APP_VERSION,
+        lifespan=lifespan,
+        docs_url="/api/docs" if docs else None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json" if docs else None,
+    )
+    app.state.limiter = limiter
+    register_exception_handlers(app)
+
+    for router in (health.router,):
+        app.include_router(router, prefix="/api")
+
+    # Added last = runs first: request id wraps everything, so even 413s carry an id.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[settings.FRONTEND_ORIGIN],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        expose_headers=["X-Request-ID"],
+    )
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.MAX_BODY_BYTES)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.is_production)
+    app.add_middleware(RequestContextMiddleware)
+    return app
 
 
 app = create_app()

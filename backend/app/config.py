@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     MAX_BODY_BYTES: int = 2 * 1024 * 1024
 
     RATE_LIMIT_ENABLED: bool = True
+    # Use a shared store (for example redis://redis:6379) when running several API workers.
+    RATE_LIMIT_STORAGE_URI: str = "memory://"
 
     SEED_ADMIN_EMAIL: str | None = None
     SEED_ADMIN_PASSWORD: SecretStr | None = None
@@ -85,4 +87,4 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     # Values come from the environment; pydantic raises if a required secret is missing.
-    return Settings()  # type: ignore[call-arg]
+    return Settings()

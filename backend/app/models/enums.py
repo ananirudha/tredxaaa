@@ -22,7 +22,7 @@ class VerificationStatus(enum.StrEnum):
 class OtpPurpose(enum.StrEnum):
     EMAIL_VERIFY = "EMAIL_VERIFY"
     APPROVAL_LOGIN = "APPROVAL_LOGIN"
-    PASSWORD_RESET = "PASSWORD_RESET"
+    PASSWORD_RESET = "PASSWORD_RESET"  # noqa: S105 - enum label
     EMAIL_CHANGE = "EMAIL_CHANGE"
 
 
