@@ -79,6 +79,7 @@ type VerificationDocument = {
   issues: VerificationIssue[];
   error?: string;
   removed?: boolean;
+  submittedAt?: string;
 };
 
 type MissingDocument = { type: string; importRequestId: string };
@@ -154,6 +155,10 @@ async function saveWorkspaceDocuments(workspaceId: string, workspace: WorkspaceD
     transaction.onerror = () => reject(transaction.error ?? new Error("Document changes could not be saved."));
     transaction.onabort = () => reject(transaction.error ?? new Error("Document changes could not be saved."));
   });
+}
+
+function formatSize(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function fileExtension(name: string): string {
@@ -366,7 +371,7 @@ export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId
   const canSubmit = Boolean(importRequestId.trim()) && missingRequiredTypes.length === 0;
   const isUploading = uploadCards.some((card) => card.status === "Uploading");
   const hasQueuedUploads = uploadCards.some((card) => card.status === "Ready");
-  const hasSubmitted = requestDocuments.some((document) => document.verificationId || document.status === "Verified" || document.status === "Issues Found" || document.status === "Processing");
+  const hasSubmitted = requestDocuments.some((document) => document.submittedAt || document.verificationId || document.status === "Verified" || document.status === "Issues Found" || document.status === "Processing");
 
   const updateDocument = (id: string, update: (document: VerificationDocument) => VerificationDocument) => {
     setDocuments((current) => current.map((document) => document.id === id ? update(document) : document));
@@ -576,6 +581,9 @@ export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId
       return;
     }
     setIsBusy(true);
+    const submittedAt = new Date().toISOString();
+    const submittedIds = new Set(requestDocuments.map((document) => document.id));
+    setDocuments((current) => current.map((document) => submittedIds.has(document.id) ? { ...document, submittedAt } : document));
     try {
       for (const document of requestDocuments) {
         await verifyDocument(document);
@@ -832,7 +840,7 @@ export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId
       <div className="verification-upload-cards" aria-live="polite">
         {uploadCards.map((card) => <article className={`verification-upload-card ${card.status.toLowerCase()}`} key={card.id}>
           <span className={`verification-upload-card-icon ${card.status === "Uploaded" ? "success" : card.status === "Failed" ? "failed" : ""}`}>{card.status === "Uploaded" ? <CheckIcon/> : <FileIcon/>}</span>
-          <div className="verification-upload-card-details"><strong title={card.name}>{card.name}</strong><span>{card.documentType} · {(card.size / (1024 * 1024)).toFixed(2)} MB · {card.status === "Uploaded" ? "Saved on this device" : card.status === "Uploading" ? "Saving locally" : card.status}</span>{card.status !== "Failed" && card.status !== "Removed" && <div className="verification-upload-card-progress"><progress max="100" value={card.progress}/><small>{card.progress}%</small></div>}{card.error && <small role="alert">{card.error}</small>}</div>
+          <div className="verification-upload-card-details"><strong title={card.name}>{card.name}</strong><span>{card.documentType} · {formatSize(card.size)} · {card.status === "Uploaded" ? "Saved on this device" : card.status === "Uploading" ? "Saving locally" : card.status}</span>{card.status !== "Failed" && card.status !== "Removed" && <div className="verification-upload-card-progress"><progress max="100" value={card.progress}/><small>{card.progress}%</small></div>}{card.error && <small role="alert">{card.error}</small>}</div>
           <div className="verification-upload-card-actions">
             {(card.file || card.versionId) && <button className="text-button" onClick={() => openUploadCard(card)} aria-label={`Preview ${card.name}`}>Preview</button>}
             {card.status === "Removed"
@@ -862,7 +870,7 @@ export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId
           <tbody>{tableRows.flatMap(({ id, type, document }) => {
             const latest = document && latestVersion(document);
             const row = <tr key={id}>
-              <td><div className="verification-file-cell"><span className={`file-tile ${document?.status === "Issues Found" ? "red" : document?.status === "Verified" ? "green" : "blue"}`}><FileIcon/></span><div><strong>{type}</strong>{document?.identifiedDocumentType && <small>AI identified: {document.identifiedDocumentType}</small>}{latest && <p>{latest.name} · {(latest.size / (1024 * 1024)).toFixed(2)} MB · {document?.versions.length} version{document && document.versions.length === 1 ? "" : "s"}</p>}{document?.importRequestId && <small>Request {document.importRequestId}</small>}</div></div></td>
+              <td><div className="verification-file-cell"><span className={`file-tile ${document?.status === "Issues Found" ? "red" : document?.status === "Verified" ? "green" : "blue"}`}><FileIcon/></span><div><strong>{type}</strong>{document?.identifiedDocumentType && <small>AI identified: {document.identifiedDocumentType}</small>}{latest && <p>{latest.name} · {formatSize(latest.size)} · {document?.versions.length} version{document && document.versions.length === 1 ? "" : "s"}</p>}{document?.importRequestId && <small>Request {document.importRequestId}</small>}</div></div></td>
               <td>{document ? <><StatusBadge status={document.status}/>{document.error && <p className="verification-row-error">{document.error}</p>}</> : <StatusBadge status="Pending Review"/>}</td>
               <td>{document ? document.issues.filter((issue) => !issue.resolved).length : "Required by verification service"}</td>
               <td><div className="verification-row-actions">{document && <><button className="text-button" onClick={() => viewFile(document)}>View</button><button className="text-button" onClick={() => setSelectedIssue({ documentId: document.id, issueId: document.issues[0]?.id ?? "" })} disabled={document.issues.length === 0}>View issues ({document.issues.length})</button>{(document.history?.length ?? 0) > 0 && <button className="text-button" onClick={() => setHistoryOpen(historyOpen === document.id ? undefined : document.id)}>{historyOpen === document.id ? "Hide history" : "History"}</button>}</>}<label className="verification-replace"> {document ? "Replace / add version" : "Upload"}<input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={(event) => { selectFiles(event.currentTarget.files, document?.id); event.currentTarget.value = ""; }}/></label></div></td>
@@ -877,10 +885,10 @@ export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId
           })}</tbody>
         </table></div>}
     </section>
-    <section className="verification-next-step">
+    {hasSubmitted && <section className="verification-next-step">
       <div><span className="eyebrow">NEXT STEP</span><h2>Continue with a clearing & forwarding agent</h2><p>Open the existing C&F Agents section to find an agent or continue with your existing assignment.</p></div>
       <button className="primary" onClick={onFindAgent}>Find C&amp;F Agent</button>
-    </section>
+    </section>}
 
     {selectedIssueInfo && <div className="modal-backdrop" onClick={() => { setSelectedIssue(undefined); setSuggestion(undefined); }}><section className="modal verification-issue-modal" role="dialog" aria-modal="true" aria-labelledby="verification-issue-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-top"><div><span className="kicker">DOCUMENT ISSUE</span><h2 id="verification-issue-title">{selectedIssueInfo.issue.field}</h2></div><button aria-label="Close issue details" onClick={() => { setSelectedIssue(undefined); setSuggestion(undefined); }}>×</button></div>

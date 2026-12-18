@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DocumentVerification } from "./DocumentVerification";
 import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
 import { authApi, isOtpRequired, usersApi, type Role, type TokenResponse } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
@@ -333,6 +334,17 @@ const agents = [
   { initials: "BC", name: "Bay Clearing Solutions", location: "Chattogram & Mongla", rating: "4.6", reviews: 84, price: "৳18,000–৳38,000", basis: "per consignment", specialties: ["Raw materials", "Food products", "Customs"], response: "Usually responds in 1 hour", review: "The team identified a missing certificate before submission and kept us updated." },
   { initials: "GL", name: "Greenline Logistics & C&F", location: "Dhaka ICD & Airport", rating: "4.5", reviews: 61, price: "৳15,000–৳32,000", basis: "per air or ICD shipment", specialties: ["Air freight", "Electronics", "Express clearance"], response: "Usually responds in 2 hours", review: "Responsive service and transparent updates during an urgent air shipment." },
 ];
+
+// An existing C&F assignment (if any) is kept in localStorage under "tradexa-cf-assignment";
+// when present the importer goes to that assignment instead of assigning an agent again.
+function hasAssignedAgent(): boolean {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem("tradexa-cf-assignment") ?? "null") as { status?: unknown; agentId?: unknown } | null;
+    return saved?.status === "assigned" && typeof saved.agentId === "string" && saved.agentId.length > 0;
+  } catch {
+    return false;
+  }
+}
 
 function Agents({ go }: { go: (p: Page) => void }) {
   const [shortlisted, setShortlisted] = useState<number[]>([]);
@@ -781,7 +793,9 @@ export default function App() {
       {page === "Overview" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && !isDeveloper && role !== "Administrator"}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
       {page === "Agents" && <Agents go={setPage}/>}
-      {page === "Documents" && <Documents/>}
+      {page === "Documents" && (role === "Importer"
+        ? <DocumentVerification workspaceId={`importer:${user.id}`} onFindAgent={() => setPage(hasAssignedAgent() ? "Clearance" : "Agents")}/>
+        : <Documents/>)}
       {page === "Shipments" && <Shipments/>}
       {page === "Clearance" && <Clearance/>}
       {page === "Messages" && <Messages/>}
