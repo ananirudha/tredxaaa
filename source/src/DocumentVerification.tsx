@@ -1,958 +1,423 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { PaymentMethod } from "./api";
+import { FilePreview, LegacyDataNotice, Pill, verificationTone } from "./clearanceUi";
+import {
+  REQUEST_LABELS, VERIFICATION_LABELS, dismissLegacyNotice, errorText, formatDate, formatMoney, formatSize,
+  hasLegacyBrowserData, startPolling, tradeApi, waitForJob,
+  type DocumentList, type Exporter, type ImportRequest, type ImportRequestInput, type Issue, type Requirements,
+  type TradeDocument, type Verification,
+} from "./tradeApi";
 
-export type VerificationStatus = "Verified" | "Issues Found" | "Processing" | "Pending Review";
-type ReviewStatus = "Awaiting payment" | "Assigned" | "In review" | "Completed" | "Cancelled";
+const ACCEPT = ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png";
+const PAYMENT_METHODS: PaymentMethod[] = ["bKash", "Nagad", "Debit/Credit card"];
+const EMPTY_REQUEST: ImportRequestInput = { title: "", hs_code: "", quantity: "", unit: "", origin_country: "", port_of_entry: "", exporter_name: "", exporter_country: "" };
 
-type Correction = {
-  originalValue: string;
-  suggestedValue: string;
-  explanation: string;
-  confirmedAt: string;
-};
+type UploadCard = { id: string; name: string; size: number; documentType: string; status: "Uploading" | "Uploaded" | "Failed"; error?: string };
+type IssueRef = { documentId: string; issueId: string };
+type Suggestion = { jobId: string; originalValue: string; suggestedValue: string; explanation: string };
+type ReviewDraft = { documentId: string; verificationId?: string; issueId?: string; fee: number; currency: string; method: PaymentMethod; key: string };
 
-type HumanReview = {
-  id: string;
-  status: ReviewStatus;
-  fee: number;
-  currency: string;
-  paymentUrl?: string;
-  reviewer?: string;
-  comments?: string;
-  correctedResult?: string;
-};
-
-type VerificationIssue = {
-  id: string;
-  field: string;
-  extractedValue?: string;
-  expectedValue?: string;
-  explanation: string;
-  sourceDocument?: string;
-  page?: number;
-  resolved: boolean;
-  corrections: Correction[];
-  humanReviews: HumanReview[];
-};
-
-type VerificationSnapshot = {
-  versionId: string;
-  fileName: string;
-  status: VerificationStatus;
-  recordedAt: string;
-  issues: VerificationIssue[];
-};
-
-type FileVersion = {
-  id: string;
-  name: string;
-  size: number;
-  mimeType: string;
-  uploadedAt: string;
-  file: Blob;
-};
-
-type UploadCard = {
-  id: string;
-  documentType: string;
-  importRequestId: string;
-  name: string;
-  size: number;
-  status: "Ready" | "Uploading" | "Uploaded" | "Failed" | "Removed";
-  progress: number;
-  file?: File;
-  documentId?: string;
-  versionId?: string;
-  replaceDocumentId?: string;
-  error?: string;
-};
-
-export type VerificationDocument = {
-  id: string;
-  type: string;
-  importRequestId: string;
-  versions: FileVersion[];
-  status: VerificationStatus;
-  progress: number;
-  history?: VerificationSnapshot[];
-  verificationId?: string;
-  identifiedDocumentType?: string;
-  issues: VerificationIssue[];
-  error?: string;
-  removed?: boolean;
-  submittedAt?: string;
-};
-
-type MissingDocument = { type: string; importRequestId: string };
-type WorkspaceDocuments = { documents: VerificationDocument[]; missingDocuments: MissingDocument[] };
-type VerificationResponse = {
-  status: VerificationStatus;
-  verificationId?: string;
-  identifiedDocumentType?: string;
-  issues: Omit<VerificationIssue, "resolved" | "corrections" | "humanReviews">[];
-  missingDocuments?: string[];
-};
-type ReviewQuote = { quoteId: string; fee: number; currency: string };
-
-const DOCUMENT_TYPES = [
-  "Proforma Invoice (PI)",
-  "Purchase Order (PO)",
-  "Letter of Credit (LC)",
-  "Commercial Invoice",
-  "Packing List",
-  "Bill of Lading (B/L)",
-  "Certificate of Origin (COO)",
-  "Insurance Certificate",
-  "BIN Certificate",
-  "Import Permit / NOC",
-  "Other",
-];
-export const REQUIRED_DOCUMENT_TYPES = DOCUMENT_TYPES.filter((type) => type !== "Other");
-const DATABASE_NAME = "tradexa-document-verification";
-const DATABASE_VERSION = 1;
-const STORE_NAME = "workspaces";
-const MAX_FILE_SIZE = 20 * 1024 * 1024;
-const VERIFICATION_ENDPOINT = import.meta.env.VITE_DOCUMENT_VERIFICATION_ENDPOINT?.replace(/\/$/, "");
-const HUMAN_REVIEW_ENDPOINT = import.meta.env.VITE_HUMAN_REVIEW_ENDPOINT?.replace(/\/$/, "");
-
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE_NAME)) {
-        request.result.createObjectStore(STORE_NAME);
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Document storage could not be opened."));
-  });
-}
-
-/** Other open tabs (for example an assigned C&F agent's) re-read documents when this fires. */
-export const DOCUMENTS_CHANGED_CHANNEL = "tradexa-documents-changed";
-
-export async function loadWorkspaceDocuments(workspaceId: string): Promise<WorkspaceDocuments> {
-  const database = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const request = database.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(workspaceId);
-    request.onsuccess = () => {
-      const saved = request.result as WorkspaceDocuments | VerificationDocument[] | undefined;
-      if (Array.isArray(saved)) {
-        resolve({ documents: saved, missingDocuments: [] });
-      } else {
-        resolve({
-          documents: saved?.documents ?? [],
-          missingDocuments: saved?.missingDocuments ?? [],
-        });
-      }
-    };
-    request.onerror = () => reject(request.error ?? new Error("Saved documents could not be loaded."));
-  });
-}
-
-async function saveWorkspaceDocuments(workspaceId: string, workspace: WorkspaceDocuments): Promise<void> {
-  const database = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(STORE_NAME, "readwrite");
-    transaction.objectStore(STORE_NAME).put(workspace, workspaceId);
-    transaction.oncomplete = () => {
-      if (typeof BroadcastChannel !== "undefined") {
-        const channel = new BroadcastChannel(DOCUMENTS_CHANGED_CHANNEL);
-        channel.postMessage({ workspaceId });
-        channel.close();
-      }
-      resolve();
-    };
-    transaction.onerror = () => reject(transaction.error ?? new Error("Document changes could not be saved."));
-    transaction.onabort = () => reject(transaction.error ?? new Error("Document changes could not be saved."));
-  });
-}
-
-function formatSize(bytes: number): string {
-  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function fileExtension(name: string): string {
-  return name.split(".").pop()?.toLowerCase() ?? "";
-}
-
-function latestVersion(document: VerificationDocument): FileVersion | undefined {
-  return document.versions[document.versions.length - 1];
-}
-
-function statusFromSavedDocument(status: string): VerificationStatus {
-  return status === "Pending Document" ? "Pending Review" : status as VerificationStatus;
-}
-
-function snapshotDocument(document: VerificationDocument): VerificationSnapshot | undefined {
-  const version = latestVersion(document);
-  if (!version) return undefined;
-  return {
-    versionId: version.id,
-    fileName: version.name,
-    status: document.status,
-    recordedAt: new Date().toISOString(),
-    issues: document.issues,
-  };
-}
-
-function validateFile(file: File): string | undefined {
-  const extension = fileExtension(file.name);
-  if (!["pdf", "jpg", "jpeg", "png"].includes(extension)) {
-    return "Choose a PDF, JPG, JPEG, or PNG file.";
-  }
-  const expectedMime = extension === "pdf" ? "application/pdf" : extension === "png" ? "image/png" : "image/jpeg";
-  if (file.type && file.type !== expectedMime) {
-    return "The selected file type does not match its filename. Choose a PDF, JPG, JPEG, or PNG file.";
-  }
-  if (file.size === 0 || file.size > MAX_FILE_SIZE) {
-    return "Files must be larger than 0 bytes and no bigger than 20 MB.";
-  }
-}
-
-function parseVerificationResponse(value: unknown): VerificationResponse {
-  if (!value || typeof value !== "object") throw new Error("The verification service returned an invalid response.");
-  const response = value as Record<string, unknown>;
-  if (!["Verified", "Issues Found", "Processing", "Pending Review", "Pending Document"].includes(String(response.status))) {
-    throw new Error("The verification service did not return a valid verification status.");
-  }
-  if (!Array.isArray(response.issues)) {
-    throw new Error("The verification service response is missing its issues list.");
-  }
-  const issues = response.issues.map((value) => {
-    if (!value || typeof value !== "object") throw new Error("The verification service returned an invalid issue.");
-    const issue = value as Record<string, unknown>;
-    if (typeof issue.id !== "string" || typeof issue.field !== "string" || typeof issue.explanation !== "string") {
-      throw new Error("The verification service returned an incomplete issue.");
-    }
-    if (issue.page !== undefined && (typeof issue.page !== "number" || issue.page < 1)) {
-      throw new Error("The verification service returned an invalid page reference.");
-    }
-    return {
-      id: issue.id,
-      field: issue.field,
-      extractedValue: typeof issue.extractedValue === "string" ? issue.extractedValue : undefined,
-      expectedValue: typeof issue.expectedValue === "string" ? issue.expectedValue : undefined,
-      explanation: issue.explanation,
-      sourceDocument: typeof issue.sourceDocument === "string" ? issue.sourceDocument : undefined,
-      page: typeof issue.page === "number" ? issue.page : undefined,
-    };
-  });
-  return {
-    status: response.status === "Verified" && issues.length > 0
-      ? "Issues Found"
-      : response.status === "Pending Document"
-        ? "Pending Review"
-        : response.status as VerificationStatus,
-    verificationId: typeof response.verificationId === "string" ? response.verificationId : undefined,
-    identifiedDocumentType: typeof response.identifiedDocumentType === "string" && response.identifiedDocumentType.trim()
-      ? response.identifiedDocumentType.trim()
-      : undefined,
-    issues,
-    missingDocuments: Array.isArray(response.missingDocuments)
-      ? response.missingDocuments.filter((item): item is string => typeof item === "string")
-      : undefined,
-  };
-}
-
-function parseReview(value: unknown, fallbackFee: number, fallbackCurrency: string): HumanReview {
-  if (!value || typeof value !== "object") throw new Error("The human review service returned an invalid response.");
-  const review = value as Record<string, unknown>;
-  const statuses: ReviewStatus[] = ["Awaiting payment", "Assigned", "In review", "Completed", "Cancelled"];
-  if (typeof review.id !== "string" || !statuses.includes(review.status as ReviewStatus)) {
-    throw new Error("The human review service returned an incomplete review status.");
-  }
-  const fee = typeof review.fee === "number" ? review.fee : fallbackFee;
-  const currency = typeof review.currency === "string" ? review.currency : fallbackCurrency;
-  if (!Number.isFinite(fee) || fee <= 0 || !currency.trim()) {
-    throw new Error("The human review service returned an invalid fee.");
-  }
-  const paymentUrl = typeof review.paymentUrl === "string" ? new URL(review.paymentUrl, window.location.origin) : undefined;
-  if (paymentUrl && paymentUrl.protocol !== "https:" && paymentUrl.origin !== window.location.origin) {
-    throw new Error("The review service returned an insecure payment URL.");
-  }
-  return {
-    id: review.id,
-    status: review.status as ReviewStatus,
-    fee,
-    currency,
-    paymentUrl: paymentUrl?.toString(),
-    reviewer: typeof review.reviewer === "string" ? review.reviewer : undefined,
-    comments: typeof review.comments === "string" ? review.comments : undefined,
-    correctedResult: typeof review.correctedResult === "string" ? review.correctedResult : undefined,
-  };
-}
-
-function StatusBadge({ status }: { status: VerificationStatus }) {
-  const tone = status === "Verified" ? "green" : status === "Issues Found" ? "red" : status === "Processing" ? "blue" : "amber";
-  return <span className={`badge ${tone}`}><span className="badge-dot"/>{status}</span>;
+function StatusBadge({ verification }: { verification: Verification | null }) {
+  const status = verification?.status ?? "PENDING_REVIEW";
+  return <Pill tone={verificationTone(status)}>{VERIFICATION_LABELS[status]}</Pill>;
 }
 
 function FileIcon() {
-  return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>;
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>;
 }
-
 function UploadIcon() {
-  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M20 15v5H4v-5"/></svg>;
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M20 15v5H4v-5"/></svg>;
 }
-
 function CheckIcon() {
-  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>;
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>;
 }
-
-function RemoveIcon() {
-  return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6"/></svg>;
-}
-
 function LockIcon() {
-  return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>;
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>;
 }
 
-export function DocumentVerification({ workspaceId, onFindAgent }: { workspaceId: string; onFindAgent: (importRequestId: string) => void }) {
-  const [documents, setDocuments] = useState<VerificationDocument[]>([]);
-  const [missingDocuments, setMissingDocuments] = useState<MissingDocument[]>([]);
-  const [selectedIssue, setSelectedIssue] = useState<{ documentId: string; issueId: string }>();
-  const [importRequestId, setImportRequestId] = useState("");
-  const [documentType, setDocumentType] = useState(DOCUMENT_TYPES[0]);
-  const [uploadCards, setUploadCards] = useState<UploadCard[]>([]);
-  const [suggestion, setSuggestion] = useState<{ originalValue: string; suggestedValue: string; explanation: string }>();
-  const [reviewQuote, setReviewQuote] = useState<ReviewQuote>();
-  const [reviewIssue, setReviewIssue] = useState<{ documentId: string; issueId: string }>();
-  const [isLoading, setIsLoading] = useState(true);
-  const [isBusy, setIsBusy] = useState(false);
+function fieldErrors(error: unknown): Record<string, string> {
+  return error && typeof error === "object" && "fields" in error ? (error as { fields: Record<string, string> }).fields : {};
+}
+
+/** New import request form (Document Center and the agent assignment dialog). */
+export function NewImportRequestForm({ ports, onCreated, onCancel }: { ports: string[]; onCreated: (request: ImportRequest) => void; onCancel: () => void }) {
+  const [values, setValues] = useState<ImportRequestInput>({ ...EMPTY_REQUEST, port_of_entry: ports[0] ?? "" });
+  const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
-  const [storageError, setStorageError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const set = (key: keyof ImportRequestInput) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setValues((current) => ({ ...current, [key]: event.target.value }));
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setFields({});
+    try {
+      const body = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, typeof value === "string" && value.trim() === "" ? null : value])) as ImportRequestInput;
+      onCreated(await tradeApi.createRequest(body));
+    } catch (createError) {
+      setError(errorText(createError, "The import request could not be created."));
+      setFields(fieldErrors(createError));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <form className="trade-request-form" onSubmit={submit}>
+    <label>Goods / title<input value={values.title} onChange={set("title")} placeholder="e.g. Raw cotton, 100 tonnes" required minLength={3}/>{fields.title && <small role="alert">{fields.title}</small>}</label>
+    <label>HS code<input value={values.hs_code ?? ""} onChange={set("hs_code")} placeholder="e.g. 5201.00"/>{fields.hs_code && <small role="alert">{fields.hs_code}</small>}</label>
+    <label>Quantity<input value={values.quantity ?? ""} onChange={set("quantity")} inputMode="decimal" placeholder="100"/>{fields.quantity && <small role="alert">{fields.quantity}</small>}</label>
+    <label>Unit<input value={values.unit ?? ""} onChange={set("unit")} placeholder="MT, pcs, kg"/></label>
+    <label>Country of origin<input value={values.origin_country} onChange={set("origin_country")} required/>{fields.origin_country && <small role="alert">{fields.origin_country}</small>}</label>
+    <label>Port of entry<select value={values.port_of_entry} onChange={set("port_of_entry")}>{ports.map((port) => <option key={port}>{port}</option>)}</select></label>
+    <label>Exporter (if not on Tradexa)<input value={values.exporter_name ?? ""} onChange={set("exporter_name")} placeholder="Supplier name"/></label>
+    <label>Exporter country<input value={values.exporter_country ?? ""} onChange={set("exporter_country")}/></label>
+    {error && <p className="auth-error" role="alert">{error}</p>}
+    <div className="modal-actions"><button type="button" className="secondary" onClick={onCancel}>Cancel</button><button className="primary" disabled={saving}>{saving ? "Creating…" : "Create import request"}</button></div>
+  </form>;
+}
+
+function ExporterLinkPanel({ request, onChange }: { request: ImportRequest; onChange: (request: ImportRequest) => void }) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Exporter[]>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const link = request.exporter_link;
+  const closed = request.status === "COMPLETED" || request.status === "CANCELLED";
+  const search = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError("");
+    try { setResults(await tradeApi.searchExporters(query.trim())); } catch (searchError) { setError(errorText(searchError)); }
+  };
+  const run = async (action: () => Promise<ImportRequest>) => {
+    setBusy(true);
+    setError("");
+    try { onChange(await action()); setResults(undefined); } catch (actionError) { setError(errorText(actionError)); } finally { setBusy(false); }
+  };
+  return <div className="trade-exporter-link">
+    <div><strong>Exporter</strong>
+      {link ? <p>{link.exporter_company} · <Pill tone={link.status === "CONFIRMED" ? "green" : link.status === "DECLINED" ? "red" : "amber"}>{link.status === "CONFIRMED" ? "Confirmed" : link.status === "DECLINED" ? "Declined" : "Waiting for confirmation"}</Pill></p>
+        : <p className="cf-muted">{request.exporter_name ? `${request.exporter_name} (not on Tradexa)` : "No exporter linked. Link a verified exporter on Tradexa so they can confirm this request."}</p>}
+    </div>
+    {!closed && (link
+      ? <button className="text-button" disabled={busy} onClick={() => void run(() => tradeApi.unlinkExporter(request.id))}>Remove link</button>
+      : <form className="trade-inline-search" onSubmit={search}><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search verified exporters"/><button className="secondary">Search</button></form>)}
+    {results && <ul className="trade-results">{results.length === 0 ? <li className="cf-muted">No verified exporters match.</li> : results.map((exporter) => <li key={exporter.id}><span>{exporter.company}{exporter.city || exporter.country ? ` · ${[exporter.city, exporter.country].filter(Boolean).join(", ")}` : ""}</span><button className="text-button" disabled={busy} onClick={() => void run(() => tradeApi.linkExporter(request.id, exporter.id))}>Link</button></li>)}</ul>}
+    {error && <p className="auth-error" role="alert">{error}</p>}
+  </div>;
+}
+
+/** Importer Document Center: import requests, their documents and AI verification. */
+export function DocumentVerification({ onFindAgent }: { onFindAgent: (importRequestId: string, hasAgent: boolean) => void }) {
+  const [requirements, setRequirements] = useState<Requirements>();
+  const [requests, setRequests] = useState<ImportRequest[]>();
+  const [selectedId, setSelectedId] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [list, setList] = useState<DocumentList>();
+  const [documentType, setDocumentType] = useState("");
+  const [cards, setCards] = useState<UploadCard[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [historyOpen, setHistoryOpen] = useState<string>();
+  const [selectedIssue, setSelectedIssue] = useState<IssueRef>();
+  const [suggestion, setSuggestion] = useState<Suggestion>();
+  const [review, setReview] = useState<ReviewDraft>();
+  const [preview, setPreview] = useState<{ file: Blob; name: string }>();
+  const [legacy, setLegacy] = useState(false);
 
+  useEffect(() => { void hasLegacyBrowserData().then(setLegacy); }, []);
   useEffect(() => {
-    let active = true;
-    loadWorkspaceDocuments(workspaceId).then((saved) => {
-      if (active) {
-        const restoredDocuments = saved.documents.map((document) => ({
-          ...document,
-          status: statusFromSavedDocument(document.status),
-        }));
-        setDocuments(restoredDocuments);
-        setMissingDocuments(saved.missingDocuments);
-        setImportRequestId(restoredDocuments.find((document) => document.importRequestId)?.importRequestId ?? "");
-        setUploadCards(restoredDocuments.flatMap((document) => document.versions.map((version) => ({
-          id: version.id,
-          documentType: document.type,
-          importRequestId: document.importRequestId,
-          name: version.name,
-          size: version.size,
-          status: document.removed ? "Removed" as const : "Uploaded" as const,
-          progress: 100,
-          documentId: document.id,
-          versionId: version.id,
-        }))));
-      }
-    }).catch((loadError: unknown) => {
-      if (active) setStorageError(loadError instanceof Error ? loadError.message : "Saved documents could not be loaded.");
-    }).finally(() => {
-      if (active) setIsLoading(false);
-    });
-    return () => { active = false; };
-  }, [workspaceId]);
+    tradeApi.requirements()
+      .then((value) => { setRequirements(value); setDocumentType((current) => current || value.all_types[0] || ""); })
+      .catch((loadError: unknown) => setError(errorText(loadError)));
+  }, []);
 
+  const loadRequests = useCallback(async () => {
+    try {
+      const next = await tradeApi.listRequests();
+      setRequests(next);
+      setSelectedId((current) => current && next.some((item) => item.id === current) ? current : next.find((item) => item.status !== "CANCELLED")?.id ?? "");
+    } catch (loadError) {
+      setError(errorText(loadError, "Your import requests could not be loaded."));
+      setRequests([]);
+    }
+  }, []);
+  useEffect(() => { void loadRequests(); }, [loadRequests]);
+
+  const loadDocuments = useCallback(async () => {
+    if (!selectedId) { setList(undefined); return; }
+    try {
+      setList(await tradeApi.documents(selectedId));
+    } catch (loadError) {
+      setError(errorText(loadError, "Documents could not be loaded."));
+    }
+  }, [selectedId]);
+  useEffect(() => { setList(undefined); void loadDocuments(); return startPolling(() => void loadDocuments()); }, [loadDocuments]);
+
+  const processing = Boolean(list?.documents.some((document) => document.verification?.status === "PROCESSING" || document.verification?.job_status === "QUEUED" || document.verification?.job_status === "RUNNING"));
   useEffect(() => {
-    if (isLoading || storageError) return;
-    saveWorkspaceDocuments(workspaceId, { documents, missingDocuments }).catch((saveError: unknown) => {
-      setStorageError(saveError instanceof Error ? saveError.message : "Document changes could not be saved.");
-    });
-  }, [documents, isLoading, missingDocuments, storageError, workspaceId]);
+    if (!processing) return;
+    const timer = window.setInterval(() => void loadDocuments(), 3000);
+    return () => window.clearInterval(timer);
+  }, [processing, loadDocuments]);
+
+  const request = requests?.find((item) => item.id === selectedId);
+  const closed = request?.status === "COMPLETED" || request?.status === "CANCELLED";
+  const documents = useMemo(() => list?.documents ?? [], [list]);
+  const verificationOn = Boolean(requirements?.verification_available);
 
   const selectedIssueInfo = useMemo(() => {
     if (!selectedIssue) return undefined;
     const document = documents.find((item) => item.id === selectedIssue.documentId);
-    const issue = document?.issues.find((item) => item.id === selectedIssue.issueId);
-    return document && issue ? { document, issue } : undefined;
+    const issue = document?.verification?.issues.find((item) => item.id === selectedIssue.issueId);
+    return document && document.verification && issue ? { document, verification: document.verification, issue } : undefined;
   }, [documents, selectedIssue]);
 
-  const activeDocuments = documents.filter((document) => !document.removed);
-  const visibleDocuments = activeDocuments.filter((document) =>
-    `${document.type} ${latestVersion(document)?.name ?? ""}`.toLowerCase().includes(search.toLowerCase()),
-  );
-  const issueList = activeDocuments.flatMap((document) => document.issues.map((issue) => ({ document, issue })));
-  const totalIssues = issueList.length;
-  const resolvedIssues = issueList.filter(({ issue }) => issue.resolved).length;
-  const unresolvedIssues = totalIssues - resolvedIssues;
-  const verifiedCount = activeDocuments.filter((document) => document.status === "Verified").length;
-  const issuesCount = activeDocuments.filter((document) => document.status === "Issues Found").length;
-  const pendingCount = missingDocuments.length + activeDocuments.filter((document) => document.status === "Pending Review").length;
-  const requestDocuments = activeDocuments.filter((document) => document.importRequestId === importRequestId.trim());
-  const missingRequiredTypes = REQUIRED_DOCUMENT_TYPES.filter((type) => !requestDocuments.some((document) => document.type === type && document.versions.length > 0));
-  const canSubmit = Boolean(importRequestId.trim()) && missingRequiredTypes.length === 0;
-  const isUploading = uploadCards.some((card) => card.status === "Uploading");
-  const hasQueuedUploads = uploadCards.some((card) => card.status === "Ready");
-  const hasSubmitted = requestDocuments.some((document) => document.submittedAt || document.verificationId || document.status === "Verified" || document.status === "Issues Found" || document.status === "Processing");
+  const issues = documents.flatMap((document) => document.verification?.issues ?? []);
+  const resolvedIssues = issues.filter((issue) => issue.resolved).length;
+  const verifiedCount = documents.filter((document) => document.verification?.status === "VERIFIED").length;
+  const issuesCount = documents.filter((document) => document.verification?.status === "ISSUES_FOUND").length;
+  const missingTypes = list?.missing_types ?? [];
+  const pendingCount = missingTypes.length + documents.filter((document) => !document.verification || document.verification.status === "PENDING_REVIEW" || document.verification.status === "FAILED").length;
+  const hasSubmitted = Boolean(request?.submitted_at);
 
-  // Find C&F Agent unlocks only when the verification service has returned "Verified" for every
-  // current document of this request. Uploading or replacing a file resets it to Pending Review,
-  // so new or replaced documents lock the button again until they are re-verified.
   const agentAccessBlocker = ((): string | undefined => {
-    const reference = importRequestId.trim();
-    if (!reference) return "Enter the import request reference, upload its documents and submit them for AI verification.";
-    if (missingRequiredTypes.length > 0) return `Upload the remaining required documents (${missingRequiredTypes.length}), then submit them for AI verification.`;
-    const reportedMissing = missingDocuments.filter((item) => item.importRequestId === reference).map((item) => item.type);
-    if (reportedMissing.length > 0) return `The verification service reported missing documents: ${reportedMissing.join(", ")}.`;
-    if (requestDocuments.some((document) => document.status === "Processing")) return "AI verification is in progress.";
-    const withIssues = requestDocuments.filter((document) => document.status === "Issues Found").length;
-    if (withIssues > 0) return `Verification found issues in ${withIssues} document${withIssues === 1 ? "" : "s"}. Resolve them and verify again.`;
-    const unverified = requestDocuments.filter((document) => document.status !== "Verified");
-    if (unverified.length === 0) return undefined;
-    if (!VERIFICATION_ENDPOINT) return "The AI verification service is not connected, so documents cannot be verified yet.";
-    const changedAfterVerification = unverified.some((document) => document.submittedAt || document.verificationId || (document.history?.length ?? 0) > 0);
-    return changedAfterVerification
-      ? "Documents were added or replaced after verification. Submit them for AI verification again."
-      : "Submit the uploaded documents for AI verification.";
+    if (!request) return "Create an import request, upload its documents and submit them.";
+    if (request.assignment) return undefined;
+    if (closed) return `This import request is ${REQUEST_LABELS[request.status].toLowerCase()}.`;
+    if (missingTypes.length > 0) return `Upload the remaining required documents (${missingTypes.length}), then submit them.`;
+    if (!hasSubmitted) return verificationOn ? "Submit the uploaded documents for AI verification." : "Submit the uploaded documents.";
+    if (!verificationOn) return undefined; // no AI service: the agent reviews the documents
+    if (list?.reported_missing.length) return `The verification service reported missing documents: ${list.reported_missing.join(", ")}.`;
+    if (processing) return "AI verification is in progress.";
+    const withIssues = documents.filter((document) => document.verification?.issues.some((issue) => !issue.resolved)).length;
+    if (withIssues > 0) return `Verification found issues in ${withIssues} document${withIssues === 1 ? "" : "s"}. Resolve them or verify again.`;
+    const unverified = documents.filter((document) => document.verification?.status !== "VERIFIED" && document.verification?.status !== "ISSUES_FOUND");
+    if (unverified.length > 0) return "Some documents haven't been verified yet. Use Verify again on them.";
+    return undefined;
   })();
 
-  const updateDocument = (id: string, update: (document: VerificationDocument) => VerificationDocument) => {
-    setDocuments((current) => current.map((document) => document.id === id ? update(document) : document));
+  const uploadFiles = async (files: FileList | null, replace?: TradeDocument, typeOverride?: string) => {
+    if (!files?.length || !request) return;
+    setError("");
+    setNotice("");
+    const type = replace?.document_type ?? typeOverride ?? documentType;
+    const max = requirements?.max_file_bytes ?? 20 * 1024 * 1024;
+    for (const file of Array.from(files)) {
+      const id = crypto.randomUUID();
+      if (file.size === 0 || file.size > max) {
+        setCards((current) => [...current, { id, name: file.name, size: file.size, documentType: type, status: "Failed", error: file.size === 0 ? "The file is empty." : `Files can be up to ${formatSize(max)}.` }]);
+        continue;
+      }
+      setCards((current) => [...current, { id, name: file.name, size: file.size, documentType: type, status: "Uploading" }]);
+      try {
+        setList(await tradeApi.upload(request.id, type, file, replace?.id));
+        setCards((current) => current.map((card) => card.id === id ? { ...card, status: "Uploaded" } : card));
+      } catch (uploadError) {
+        const message = errorText(uploadError, "The file could not be uploaded.");
+        setCards((current) => current.map((card) => card.id === id ? { ...card, status: "Failed", error: message } : card));
+      }
+    }
+    void loadRequests();
   };
 
-  const verifyDocument = async (document: VerificationDocument) => {
-    const file = latestVersion(document);
-    if (!file) return;
-    const snapshot = document.status === "Processing" ? undefined : snapshotDocument(document);
-    if (!VERIFICATION_ENDPOINT) {
-      updateDocument(document.id, (current) => ({
-        ...current,
-        history: snapshot ? [...(current.history ?? []), snapshot] : current.history,
-        status: "Pending Review",
-        error: "Demo mode: this file is saved in this browser, but no OCR or AI verification service is connected.",
-      }));
-      setError("Demo mode: files are stored locally. No OCR, type identification, or cross-document checks have run. Configure VITE_DOCUMENT_VERIFICATION_ENDPOINT to enable AI verification.");
-      return;
-    }
-    updateDocument(document.id, (current) => ({
-      ...current,
-      history: snapshot ? [...(current.history ?? []), snapshot] : current.history,
-      status: "Processing",
-      error: undefined,
-    }));
+  const run = async (action: () => Promise<unknown>, success?: string) => {
+    setBusy(true);
+    setError("");
+    setNotice("");
     try {
-      const body = new FormData();
-      body.append("file", file.file, file.name);
-      body.append("documentType", document.type);
-      body.append("documentId", document.id);
-      body.append("importRequestId", document.importRequestId);
-      const response = await fetch(VERIFICATION_ENDPOINT, { method: "POST", body });
-      if (!response.ok) throw new Error(`Verification service returned HTTP ${response.status}.`);
-      const result = parseVerificationResponse(await response.json());
-      const typeMismatch = result.identifiedDocumentType
-        && result.identifiedDocumentType.trim().toLowerCase() !== document.type.trim().toLowerCase();
-      const returnedIssues = typeMismatch
-        ? [...result.issues, {
-          id: `document-type-${document.id}`,
-          field: "Document type",
-          extractedValue: result.identifiedDocumentType,
-          expectedValue: document.type,
-          explanation: "The AI-identified document type differs from the type selected for upload.",
-        }]
-        : result.issues;
-      updateDocument(document.id, (current) => ({
-        ...current,
-        status: (typeMismatch || (result.status === "Verified" && returnedIssues.length > 0)) ? "Issues Found" : result.status,
-        verificationId: result.verificationId,
-        identifiedDocumentType: result.identifiedDocumentType,
-        issues: returnedIssues.map((issue) => {
-          const previous = current.issues.find((item) => item.id === issue.id);
-          return {
-            ...issue,
-            resolved: previous?.resolved ?? false,
-            corrections: previous?.corrections ?? [],
-            humanReviews: previous?.humanReviews ?? [],
-          };
-        }),
-        error: undefined,
-      }));
-      if (result.missingDocuments) {
-        setMissingDocuments(result.missingDocuments.map((type) => ({ type, importRequestId: document.importRequestId })));
-      }
-    } catch (verificationError) {
-      updateDocument(document.id, (current) => ({
-        ...current,
-        status: "Pending Review",
-        error: verificationError instanceof Error ? verificationError.message : "Document verification failed.",
-      }));
-      setError(verificationError instanceof Error ? verificationError.message : "Document verification failed.");
+      await action();
+      if (success) setNotice(success);
+    } catch (actionError) {
+      setError(errorText(actionError));
+    } finally {
+      setBusy(false);
+      void loadDocuments();
     }
   };
 
-  const readFileWithProgress = (file: File, cardId: string) => new Promise<Blob>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onprogress = (event) => {
-      if (!event.lengthComputable) return;
-      setUploadCards((current) => current.map((card) => card.id === cardId
-        ? { ...card, progress: Math.round(event.loaded / event.total * 100) }
-        : card));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error(`${file.name} could not be read.`));
-    reader.onload = () => {
-      if (!(reader.result instanceof ArrayBuffer)) {
-        reject(new Error(`${file.name} could not be read.`));
-        return;
-      }
-      const blob = new Blob([reader.result], { type: file.type || "application/octet-stream" });
-      resolve(blob);
-      setUploadCards((current) => current.map((card) => card.id === cardId ? { ...card, progress: 100 } : card));
-    };
-    reader.readAsArrayBuffer(file);
+  const submit = () => run(async () => {
+    if (!request) return;
+    const result = await tradeApi.submit(request.id);
+    setRequests((current) => current?.map((item) => item.id === request.id ? result.import_request : item));
+  }, verificationOn ? "Documents submitted. AI verification has started; results appear below." : "Documents submitted.");
+
+  const viewFile = async (document: TradeDocument, versionId = document.current_version_id) => {
+    const version = document.versions.find((item) => item.id === versionId);
+    if (!version) return;
+    try {
+      setPreview({ file: await tradeApi.versionFile(document.id, version.id), name: version.filename });
+    } catch (viewError) {
+      setError(errorText(viewError, "The file could not be opened."));
+    }
+  };
+
+  const requestSuggestion = () => run(async () => {
+    if (!selectedIssueInfo) return;
+    setSuggestion(undefined);
+    const job = await waitForJob((await tradeApi.suggest(selectedIssueInfo.verification.id, selectedIssueInfo.issue.id)).id);
+    if (job.status !== "SUCCEEDED" || !job.result) throw new Error(job.error_message || "The AI service didn't return a suggestion. Try again.");
+    setSuggestion({ jobId: job.id, originalValue: job.result.originalValue, suggestedValue: job.result.suggestedValue, explanation: job.result.explanation });
   });
 
-  const selectFiles = (files: FileList | null, replaceDocumentId?: string) => {
-    if (!files?.length) return;
-    setError("");
-    const replacement = replaceDocumentId ? documents.find((document) => document.id === replaceDocumentId) : undefined;
-    const added = Array.from(files).map((file): UploadCard => {
-      const validationError = validateFile(file);
-      return {
-        id: crypto.randomUUID(),
-        documentType: replacement?.type ?? documentType,
-        importRequestId: replacement?.importRequestId ?? importRequestId.trim(),
-        name: file.name,
-        size: file.size,
-        status: validationError ? "Failed" : "Ready",
-        progress: 0,
-        file: validationError ? undefined : file,
-        replaceDocumentId,
-        error: validationError,
-      };
-    });
-    const invalidFiles = added.filter((card) => card.error).map((card) => `${card.name}: ${card.error}`);
-    setUploadCards((current) => [...current, ...added]);
-    if (invalidFiles.length) setError(invalidFiles.join(" "));
-  };
-
-  const uploadSelectedFiles = async () => {
-    if (isBusy || isUploading) return;
-    const selected = uploadCards.filter((card) => card.file && (card.status === "Ready" || card.status === "Failed"));
-    if (!selected.length) return;
-    setIsBusy(true);
-    setError("");
-    let currentDocuments = documents;
-    let currentMissingDocuments = missingDocuments;
-    for (const card of selected) {
-      const target = card.replaceDocumentId ? currentDocuments.find((item) => item.id === card.replaceDocumentId) : undefined;
-      const requestRef = card.importRequestId.trim() || importRequestId.trim() || target?.importRequestId || "";
-      if (!requestRef) {
-        setUploadCards((current) => current.map((item) => item.id === card.id ? { ...item, status: "Failed", error: "Enter the existing import request or order reference before uploading." } : item));
-        setError("Enter the existing import request or order reference before uploading.");
-        continue;
-      }
-      if (card.replaceDocumentId && (!target || target.removed)) {
-        setUploadCards((current) => current.map((item) => item.id === card.id ? { ...item, status: "Failed", error: "The document selected for replacement is no longer available." } : item));
-        setError("The document selected for replacement is no longer available.");
-        continue;
-      }
-      setUploadCards((current) => current.map((item) => item.id === card.id ? { ...item, status: "Uploading", progress: 0, error: undefined } : item));
-      try {
-        const file = card.file;
-        if (!file) {
-          throw new Error("The selected file is no longer available. Choose it again to upload.");
-        }
-        const blob = await readFileWithProgress(file, card.id);
-        const targetSnapshot = target ? snapshotDocument(target) : undefined;
-        const version: FileVersion = {
-          id: card.id,
-          name: file.name,
-          size: file.size,
-          mimeType: file.type,
-          uploadedAt: new Date().toISOString(),
-          file: blob,
-        };
-        const document: VerificationDocument = target
-          ? {
-            ...target,
-            versions: [...target.versions, version],
-            history: [...(target.history ?? []), ...(targetSnapshot ? [targetSnapshot] : [])],
-            importRequestId: requestRef,
-            status: "Pending Review",
-            progress: 100,
-            issues: [],
-            error: undefined,
-            removed: false,
-          }
-          : {
-            id: crypto.randomUUID(),
-            type: card.documentType,
-            importRequestId: requestRef,
-            versions: [version],
-            status: "Pending Review",
-            progress: 100,
-            issues: [],
-          };
-        const nextDocuments = target
-          ? currentDocuments.map((item) => item.id === target.id ? document : item)
-          : [...currentDocuments, document];
-        const nextMissingDocuments = currentMissingDocuments.filter((item) => item.type !== document.type || item.importRequestId !== document.importRequestId);
-        await saveWorkspaceDocuments(workspaceId, { documents: nextDocuments, missingDocuments: nextMissingDocuments });
-        currentDocuments = nextDocuments;
-        currentMissingDocuments = nextMissingDocuments;
-        setDocuments(nextDocuments);
-        setMissingDocuments(nextMissingDocuments);
-        setUploadCards((current) => current.map((item) => item.id === card.id
-          ? { ...item, status: "Uploaded", progress: 100, file: undefined, documentId: document.id, versionId: version.id }
-          : item));
-      } catch (uploadError) {
-        const message = uploadError instanceof Error ? uploadError.message : "File upload could not be completed.";
-        setUploadCards((current) => current.map((item) => item.id === card.id ? { ...item, status: "Failed", error: message } : item));
-        setError(`${card.name}: ${message}`);
-      }
-    }
-    setIsBusy(false);
-  };
-
-  const submitVerification = async () => {
-    setError("");
-    if (!canSubmit) {
-      setError(`Missing required document types: ${missingRequiredTypes.join(", ")}.`);
-      return;
-    }
-    if (isUploading) {
-      setError("Wait for all file uploads to finish before submitting for verification.");
-      return;
-    }
-    setIsBusy(true);
-    const submittedAt = new Date().toISOString();
-    const submittedIds = new Set(requestDocuments.map((document) => document.id));
-    setDocuments((current) => current.map((document) => submittedIds.has(document.id) ? { ...document, submittedAt } : document));
-    try {
-      for (const document of requestDocuments) {
-        await verifyDocument(document);
-      }
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
-  const openFile = (file: Blob) => {
-    const url = URL.createObjectURL(file);
-    const link = window.document.createElement("a");
-    link.href = url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  };
-
-  const openUploadCard = (card: UploadCard) => {
-    if (card.file) {
-      openFile(card.file);
-      return;
-    }
-    const version = documents.find((document) => document.id === card.documentId)?.versions.find((item) => item.id === card.versionId);
-    if (version) openFile(version.file);
-  };
-
-  const removeUploadCard = async (card: UploadCard) => {
-    if (!card.documentId) {
-      setUploadCards((current) => current.filter((item) => item.id !== card.id));
-      if (card.error) {
-        setError(uploadCards
-          .filter((item) => item.id !== card.id && item.error)
-          .map((item) => `${item.name}: ${item.error}`)
-          .join(" "));
-      }
-      return;
-    }
-    const nextDocuments = documents.map((document) => document.id === card.documentId
-      ? { ...document, removed: true }
-      : document);
-    try {
-      await saveWorkspaceDocuments(workspaceId, { documents: nextDocuments, missingDocuments });
-      setDocuments(nextDocuments);
-      setUploadCards((current) => current.map((item) => item.documentId === card.documentId ? { ...item, status: "Removed" } : item));
-      setError("");
-    } catch (removeError) {
-      setError(removeError instanceof Error ? removeError.message : "The file could not be removed from this submission.");
-    }
-  };
-
-  const restoreUploadCard = async (card: UploadCard) => {
-    if (!card.documentId) return;
-    const nextDocuments = documents.map((document) => document.id === card.documentId
-      ? { ...document, removed: false }
-      : document);
-    try {
-      await saveWorkspaceDocuments(workspaceId, { documents: nextDocuments, missingDocuments });
-      setDocuments(nextDocuments);
-      setUploadCards((current) => current.map((item) => item.documentId === card.documentId ? { ...item, status: "Uploaded" } : item));
-      setError("");
-    } catch (restoreError) {
-      setError(restoreError instanceof Error ? restoreError.message : "The file could not be restored.");
-    }
-  };
-
-  const requestSuggestion = async () => {
-    if (!selectedIssueInfo || !VERIFICATION_ENDPOINT) {
-      setError("AI correction is unavailable until the verification service is configured.");
-      return;
-    }
-    setIsBusy(true);
-    setError("");
+  const confirmCorrection = () => run(async () => {
+    if (!selectedIssueInfo || !suggestion) return;
+    const job = await waitForJob((await tradeApi.confirm(selectedIssueInfo.verification.id, selectedIssueInfo.issue.id, suggestion.jobId)).id);
+    if (job.status !== "SUCCEEDED") throw new Error(job.error_message || "The correction could not be confirmed.");
     setSuggestion(undefined);
-    try {
-      const response = await fetch(`${VERIFICATION_ENDPOINT}/corrections/suggest`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          documentId: selectedIssueInfo.document.id,
-          verificationId: selectedIssueInfo.document.verificationId,
-          issueId: selectedIssueInfo.issue.id,
-          extractedValue: selectedIssueInfo.issue.extractedValue,
-          expectedValue: selectedIssueInfo.issue.expectedValue,
-          importRequestId: selectedIssueInfo.document.importRequestId,
-        }),
-      });
-      if (!response.ok) throw new Error(`Correction service returned HTTP ${response.status}.`);
-      const value = await response.json() as Record<string, unknown>;
-      if (typeof value.originalValue !== "string" || typeof value.suggestedValue !== "string" || typeof value.explanation !== "string") {
-        throw new Error("Correction service did not return a supported suggestion.");
-      }
-      setSuggestion({ originalValue: value.originalValue, suggestedValue: value.suggestedValue, explanation: value.explanation });
-    } catch (suggestError) {
-      setError(suggestError instanceof Error ? suggestError.message : "AI correction could not be requested.");
-    } finally {
-      setIsBusy(false);
-    }
-  };
+    setSelectedIssue(undefined);
+  }, "Correction confirmed. Your original file is unchanged; the correction is kept in the history.");
 
-  const confirmCorrection = async () => {
-    if (!selectedIssueInfo || !suggestion || !VERIFICATION_ENDPOINT) return;
-    setIsBusy(true);
-    setError("");
-    try {
-      const response = await fetch(`${VERIFICATION_ENDPOINT}/corrections/confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          documentId: selectedIssueInfo.document.id,
-          verificationId: selectedIssueInfo.document.verificationId,
-          issueId: selectedIssueInfo.issue.id,
-          originalValue: suggestion.originalValue,
-          suggestedValue: suggestion.suggestedValue,
-          importRequestId: selectedIssueInfo.document.importRequestId,
-        }),
-      });
-      if (!response.ok) throw new Error(`Correction service returned HTTP ${response.status}.`);
-      const result = await response.json() as Record<string, unknown>;
-      if (result.applied !== true) throw new Error("The correction service did not confirm the correction.");
-      updateDocument(selectedIssueInfo.document.id, (document) => ({
-        ...document,
-        issues: document.issues.map((issue) => issue.id === selectedIssueInfo.issue.id
-          ? { ...issue, resolved: true, corrections: [...issue.corrections, { ...suggestion, confirmedAt: new Date().toISOString() }] }
-          : issue),
-      }));
-      setSuggestion(undefined);
-      setSelectedIssue(undefined);
-    } catch (correctionError) {
-      setError(correctionError instanceof Error ? correctionError.message : "Correction could not be applied.");
-    } finally {
-      setIsBusy(false);
-    }
-  };
+  const loadReviewQuote = (document: TradeDocument, verification?: Verification, issue?: Issue) => run(async () => {
+    const quote = await tradeApi.reviewQuote(document.id, issue?.id);
+    setReview({ documentId: document.id, verificationId: verification?.id, issueId: issue?.id, fee: quote.fee, currency: quote.currency, method: "bKash", key: crypto.randomUUID() });
+  });
 
-  const loadReviewQuote = async (documentId: string, issueId: string) => {
-    if (!HUMAN_REVIEW_ENDPOINT) {
-      setError("Paid human review is unavailable until VITE_HUMAN_REVIEW_ENDPOINT is configured.");
-      return;
-    }
-    setReviewIssue({ documentId, issueId });
-    setReviewQuote(undefined);
-    setError("");
-    setIsBusy(true);
-    try {
-      const response = await fetch(`${HUMAN_REVIEW_ENDPOINT}/quote`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ documentId, issueId }),
-      });
-      if (!response.ok) throw new Error(`Review service returned HTTP ${response.status}.`);
-      const quote = await response.json() as Record<string, unknown>;
-      if (typeof quote.quoteId !== "string" || !quote.quoteId || typeof quote.fee !== "number" || !Number.isFinite(quote.fee) || quote.fee <= 0 || typeof quote.currency !== "string" || !quote.currency) {
-        throw new Error("Review service did not return a valid fee quote.");
-      }
-      setReviewQuote({ quoteId: quote.quoteId, fee: quote.fee, currency: quote.currency });
-    } catch (quoteError) {
-      setError(quoteError instanceof Error ? quoteError.message : "A human review quote could not be loaded.");
-      setReviewIssue(undefined);
-    } finally {
-      setIsBusy(false);
-    }
-  };
+  const payForReview = () => run(async () => {
+    if (!review) return;
+    await tradeApi.requestReview({ document_id: review.documentId, verification_id: review.verificationId, issue_id: review.issueId, method: review.method }, review.key);
+    setReview(undefined);
+  }, "Payment received. Your human review request was sent; its status appears with the issue.");
 
-  const requestHumanReview = async () => {
-    if (!reviewIssue || !reviewQuote || !HUMAN_REVIEW_ENDPOINT) return;
-    setIsBusy(true);
-    setError("");
-    try {
-      const response = await fetch(`${HUMAN_REVIEW_ENDPOINT}/requests`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...reviewIssue, quoteId: reviewQuote.quoteId }),
-      });
-      if (!response.ok) throw new Error(`Review/payment service returned HTTP ${response.status}.`);
-      const review = parseReview(await response.json(), reviewQuote.fee, reviewQuote.currency);
-      if (review.status === "Awaiting payment" && !review.paymentUrl) {
-        throw new Error("Payment has not been completed, and the review service did not provide a secure checkout URL.");
-      }
-      updateDocument(reviewIssue.documentId, (document) => ({
-        ...document,
-        issues: document.issues.map((issue) => issue.id === reviewIssue.issueId
-          ? { ...issue, humanReviews: [...issue.humanReviews, review] }
-          : issue),
-      }));
-      setReviewIssue(undefined);
-      setReviewQuote(undefined);
-    } catch (reviewError) {
-      setError(reviewError instanceof Error ? reviewError.message : "Human review request could not be submitted.");
-    } finally {
-      setIsBusy(false);
-    }
-  };
+  const refreshReview = (reviewId: string) => run(async () => { await waitForJob((await tradeApi.refreshReview(reviewId)).id, 30_000); });
 
-  const refreshHumanReview = async (documentId: string, issueId: string, reviewId: string) => {
-    if (!HUMAN_REVIEW_ENDPOINT) return;
-    setIsBusy(true);
-    setError("");
-    try {
-      const currentDocument = documents.find((document) => document.id === documentId);
-      const currentIssue = currentDocument?.issues.find((issue) => issue.id === issueId);
-      const currentReview = currentIssue?.humanReviews.find((review) => review.id === reviewId);
-      if (!currentReview) throw new Error("The human review record could not be found.");
-      const response = await fetch(`${HUMAN_REVIEW_ENDPOINT}/requests/${encodeURIComponent(reviewId)}`);
-      if (!response.ok) throw new Error(`Review service returned HTTP ${response.status}.`);
-      const review = parseReview(await response.json(), currentReview.fee, currentReview.currency);
-      updateDocument(documentId, (document) => ({
-        ...document,
-        issues: document.issues.map((issue) => issue.id === issueId
-          ? { ...issue, humanReviews: issue.humanReviews.map((item) => item.id === review.id ? review : item) }
-          : issue),
-      }));
-    } catch (reviewError) {
-      setError(reviewError instanceof Error ? reviewError.message : "Review status could not be refreshed.");
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
-  const viewFile = (document: VerificationDocument) => {
-    const file = latestVersion(document);
-    if (file) openFile(file.file);
-  };
-
-  const tableRows = [
-    ...visibleDocuments.map((document) => ({ id: document.id, type: document.type, document, missing: undefined as MissingDocument | undefined })),
-    ...missingDocuments.map((missing, index) => ({ id: `missing-${missing.importRequestId}-${missing.type}-${index}`, type: missing.type, document: undefined, missing })),
-  ];
+  const rows = documents.filter((document) => `${document.document_type} ${document.versions.at(-1)?.filename ?? ""}`.toLowerCase().includes(search.toLowerCase()));
 
   return <>
     <div className="page-title verification-page-title">
-      <div><div className="eyebrow">IMPORT DOCUMENTS</div><h1>Document Verification</h1><p>Upload trade documents, review evidence-backed checks, and keep each version and correction history.</p></div>
+      <div><div className="eyebrow">IMPORT DOCUMENTS</div><h1>Document Verification</h1><p>Upload trade documents for each import request, review evidence-backed checks, and keep every version and correction.</p></div>
     </div>
-    <div className="verification-disclaimer" role="note">AI verification assists document review. It does not prove authenticity or constitute official Customs approval.{!VERIFICATION_ENDPOINT && <strong> Demo mode: files are stored in this browser; no OCR or AI verification service is connected.</strong>}</div>
-    {(error || storageError) && <div className="verification-alert" role="alert">{storageError || error}</div>}
-    <section className="verification-summary" aria-label="Verification summary">
-      <article><span>Total documents uploaded</span><strong>{activeDocuments.length}</strong></article>
-      <article><span>Verified documents</span><strong>{verifiedCount}</strong></article>
-      <article><span>Documents with issues</span><strong>{issuesCount}</strong></article>
-      <article><span>Pending documents</span><strong>{pendingCount}</strong></article>
-      <article><span>Unresolved issues</span><strong>{unresolvedIssues}</strong></article>
-      <article><span>Resolved issues</span><strong>{resolvedIssues}</strong></article>
-    </section>
-    <section className="verification-upload panel">
-      <div><span className="verification-upload-icon"><UploadIcon/></span><div><h2>Add import documents</h2><p>PDF, JPG, JPEG, or PNG · up to 20 MB each · original files are preserved</p></div></div>
-      <label className="verification-request-ref">Import request / order reference
-        <input value={importRequestId} onChange={(event) => setImportRequestId(event.target.value)} placeholder="Enter the existing request or order ID" required/>
+    <div className="verification-disclaimer" role="note">AI verification assists document review. It does not prove authenticity or constitute official Customs approval.{requirements && !verificationOn && <strong> AI verification isn't connected yet: documents are stored on Tradexa and stay Pending Review.</strong>}</div>
+    {legacy && <LegacyDataNotice onDismiss={() => { dismissLegacyNotice(); setLegacy(false); }}/>}
+    {error && <div className="verification-alert" role="alert">{error}</div>}
+    {notice && <p className="profile-saved" role="status">{notice}</p>}
+
+    <section className="panel trade-request-bar">
+      <label className="verification-request-ref">Import request
+        <select value={selectedId} onChange={(event) => { setSelectedId(event.target.value); setCards([]); setNotice(""); }} disabled={!requests?.length}>
+          {!requests?.length && <option value="">No import requests yet</option>}
+          {requests?.map((item) => <option key={item.id} value={item.id}>{item.reference} · {item.title}{item.status !== "OPEN" ? ` (${REQUEST_LABELS[item.status]})` : ""}</option>)}
+        </select>
       </label>
-      <label className="verification-type">Document type
-        <select value={documentType} onChange={(event) => setDocumentType(event.target.value)}>{DOCUMENT_TYPES.map((type) => <option key={type} value={type}>{type === "Other" ? "Other (Optional)" : type}</option>)}</select>
-      </label>
-      <label className="primary verification-file-picker"><UploadIcon/>Choose Files<input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple onChange={(event) => { selectFiles(event.currentTarget.files); event.currentTarget.value = ""; }}/></label>
-      <div className="verification-upload-cards" aria-live="polite">
-        {uploadCards.map((card) => <article className={`verification-upload-card ${card.status.toLowerCase()}`} key={card.id}>
-          <span className={`verification-upload-card-icon ${card.status === "Uploaded" ? "success" : card.status === "Failed" ? "failed" : ""}`}>{card.status === "Uploaded" ? <CheckIcon/> : <FileIcon/>}</span>
-          <div className="verification-upload-card-details"><strong title={card.name}>{card.name}</strong><span>{card.documentType} · {formatSize(card.size)} · {card.status === "Uploaded" ? "Saved on this device" : card.status === "Uploading" ? "Saving locally" : card.status}</span>{card.status !== "Failed" && card.status !== "Removed" && <div className="verification-upload-card-progress"><progress max="100" value={card.progress}/><small>{card.progress}%</small></div>}{card.error && <small role="alert">{card.error}</small>}</div>
-          <div className="verification-upload-card-actions">
-            {(card.file || card.versionId) && <button className="text-button" onClick={() => openUploadCard(card)} aria-label={`Preview ${card.name}`}>Preview</button>}
-            {card.status === "Removed"
-              ? <button className="verification-icon-action" onClick={() => void restoreUploadCard(card)} aria-label={`Restore ${card.name}`} title="Restore">↶</button>
-              : <button className="verification-icon-action" onClick={() => void removeUploadCard(card)} aria-label={`Remove ${card.name}`} title="Remove"><RemoveIcon/></button>}
-          </div>
-        </article>)}
-      </div>
-      <div className="verification-upload-controls">
-        <p>Files are stored locally until your verification service is connected. Removing an uploaded file archives it; the original remains in history.</p>
-        <button className="secondary" onClick={() => void uploadSelectedFiles()} disabled={isBusy || isUploading || !uploadCards.some((card) => card.file && (card.status === "Ready" || card.status === "Failed"))}>Upload</button>
-      </div>
-      <div className="verification-submit-controls">
-        <div><strong>{canSubmit ? "All required document types are uploaded." : "Required documents are still missing."}</strong>
-          {!canSubmit && <p>Upload at least one file for: {missingRequiredTypes.join(", ") || "enter an import request / order reference"}.</p>}
-          {hasQueuedUploads && <p>Upload or remove the selected files before submitting verification.</p>}
-        </div>
-        <button className="primary" onClick={() => void submitVerification()} disabled={isBusy || isLoading || isUploading || hasQueuedUploads || !canSubmit}>{hasSubmitted ? "Rerun AI Verification" : "Submit for AI Verification"}</button>
-      </div>
+      <button className="secondary" onClick={() => setCreating(true)} disabled={!requirements}>New import request</button>
+      {request && <dl className="cf-facts">
+        <div><dt>Status</dt><dd><Pill tone={request.status === "COMPLETED" ? "green" : request.status === "CANCELLED" ? "slate" : request.status === "IN_CLEARANCE" ? "blue" : "amber"}>{REQUEST_LABELS[request.status]}</Pill></dd></div>
+        <div><dt>Goods</dt><dd>{request.title}{request.hs_code ? ` · HS ${request.hs_code}` : ""}</dd></div>
+        <div><dt>Port</dt><dd>{request.port_of_entry} · from {request.origin_country}</dd></div>
+        {request.assignment && <div><dt>C&amp;F agent</dt><dd>{request.assignment.agent_company}</dd></div>}
+      </dl>}
+      {request && <ExporterLinkPanel request={request} onChange={(next) => setRequests((current) => current?.map((item) => item.id === next.id ? next : item))}/>}
+      {request && !closed && !request.assignment && <button className="text-button" disabled={busy} onClick={() => {
+        const reason = window.prompt(`Cancel ${request.reference}? Optionally say why.`, "");
+        if (reason !== null) void run(async () => { const next = await tradeApi.cancelRequest(request.id, reason); setRequests((current) => current?.map((item) => item.id === next.id ? next : item)); }, "Import request cancelled.");
+      }}>Cancel this request</button>}
     </section>
-    <section className="panel verification-results">
-      <div className="verification-results-head"><div><h2>Verification results</h2><p>Only outcomes explicitly returned by the verification service are shown as verified.</p></div><label className="small-search"><span className="sr-only">Search uploaded documents</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search documents"/></label></div>
-      {isLoading ? <p className="verification-empty" role="status">Loading saved documents…</p> : tableRows.length === 0
-        ? <p className="verification-empty">No documents or missing-document requirements are available for this request yet.</p>
-        : <div className="verification-table-wrap"><table className="verification-table">
-          <thead><tr><th>Document</th><th>Verification Status</th><th>Issues Found</th><th>Action</th></tr></thead>
-          <tbody>{tableRows.flatMap(({ id, type, document }) => {
-            const latest = document && latestVersion(document);
-            const row = <tr key={id}>
-              <td><div className="verification-file-cell"><span className={`file-tile ${document?.status === "Issues Found" ? "red" : document?.status === "Verified" ? "green" : "blue"}`}><FileIcon/></span><div><strong>{type}</strong>{document?.identifiedDocumentType && <small>AI identified: {document.identifiedDocumentType}</small>}{latest && <p>{latest.name} · {formatSize(latest.size)} · {document?.versions.length} version{document && document.versions.length === 1 ? "" : "s"}</p>}{document?.importRequestId && <small>Request {document.importRequestId}</small>}</div></div></td>
-              <td>{document ? <><StatusBadge status={document.status}/>{document.error && <p className="verification-row-error">{document.error}</p>}</> : <StatusBadge status="Pending Review"/>}</td>
-              <td>{document ? document.issues.filter((issue) => !issue.resolved).length : "Required by verification service"}</td>
-              <td><div className="verification-row-actions">{document && <><button className="text-button" onClick={() => viewFile(document)}>View</button><button className="text-button" onClick={() => setSelectedIssue({ documentId: document.id, issueId: document.issues[0]?.id ?? "" })} disabled={document.issues.length === 0}>View issues ({document.issues.length})</button>{(document.history?.length ?? 0) > 0 && <button className="text-button" onClick={() => setHistoryOpen(historyOpen === document.id ? undefined : document.id)}>{historyOpen === document.id ? "Hide history" : "History"}</button>}</>}<label className="verification-replace"> {document ? "Replace / add version" : "Upload"}<input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={(event) => { selectFiles(event.currentTarget.files, document?.id); event.currentTarget.value = ""; }}/></label></div></td>
-            </tr>;
-            if (!document || historyOpen !== document.id) return [row];
-            const historyRow = <tr className="verification-history-row" key={`${id}-history`}><td colSpan={4}><strong>Version and verification history</strong><div>{document.versions.map((version) => {
-              const entries = (document.history ?? []).filter((item) => item.versionId === version.id);
-              const currentVersion = latestVersion(document)?.id === version.id;
-              return <article key={version.id}><div><strong>{version.name}</strong><small>Uploaded {new Date(version.uploadedAt).toLocaleString()}</small></div>{currentVersion && <StatusBadge status={document.status} />}{entries.map((entry, entryIndex) => <section key={`${entry.versionId}-${entry.recordedAt}-${entryIndex}`}><StatusBadge status={entry.status} /><span>Checked {new Date(entry.recordedAt).toLocaleString()}</span>{entry.issues.map((issue) => <p key={issue.id}>{issue.field}{issue.corrections.map((correction) => ` · Correction confirmed: ${correction.originalValue} → ${correction.suggestedValue}`)}{issue.humanReviews.map((review) => ` · Human review ${review.status}${review.comments ? `: ${review.comments}` : ""}${review.correctedResult ? `: ${review.correctedResult}` : ""}`)}</p>)}</section>)}</article>;
-            })}</div></td></tr>;
-            return [row, historyRow];
-          })}</tbody>
-        </table></div>}
-    </section>
-    {agentAccessBlocker
-      ? <section className="verification-next-step locked" aria-live="polite">
-        <div><span className="eyebrow">NEXT STEP</span><h2><LockIcon/>Complete document verification to access C&amp;F Agents.</h2><p>{agentAccessBlocker}</p></div>
-        <button className="primary" disabled aria-disabled="true"><LockIcon/>Find C&amp;F Agent</button>
+    {creating && requirements && <div className="modal-backdrop" onClick={() => setCreating(false)}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="new-request-title" onClick={(event) => event.stopPropagation()}>
+      <div className="modal-top"><div><span className="kicker">IMPORT REQUEST</span><h2 id="new-request-title">New import request</h2><p>Tradexa gives it a reference (IR-…) that your documents, agent and exporter share.</p></div><button aria-label="Close" onClick={() => setCreating(false)}>×</button></div>
+      <NewImportRequestForm ports={requirements.ports} onCancel={() => setCreating(false)} onCreated={(created) => { setCreating(false); setRequests((current) => [created, ...(current ?? [])]); setSelectedId(created.id); }}/>
+    </section></div>}
+
+    {request && <>
+      <section className="verification-summary" aria-label="Verification summary">
+        <article><span>Total documents uploaded</span><strong>{documents.length}</strong></article>
+        <article><span>Verified documents</span><strong>{verifiedCount}</strong></article>
+        <article><span>Documents with issues</span><strong>{issuesCount}</strong></article>
+        <article><span>Pending documents</span><strong>{pendingCount}</strong></article>
+        <article><span>Unresolved issues</span><strong>{issues.length - resolvedIssues}</strong></article>
+        <article><span>Resolved issues</span><strong>{resolvedIssues}</strong></article>
       </section>
-      : <section className="verification-next-step" aria-live="polite">
-        <div><span className="eyebrow">NEXT STEP</span><h2>Continue with a clearing & forwarding agent</h2><p>Open the existing C&F Agents section to find an agent or continue with your existing assignment.</p></div>
-        <button className="primary" onClick={() => onFindAgent(importRequestId.trim())}>Find C&amp;F Agent</button>
+      {!closed && <section className="verification-upload panel">
+        <div><span className="verification-upload-icon"><UploadIcon/></span><div><h2>Add import documents</h2><p>PDF, JPG, JPEG, or PNG · up to {formatSize(requirements?.max_file_bytes ?? 20971520)} each · every version is kept</p></div></div>
+        <label className="verification-type">Document type
+          <select value={documentType} onChange={(event) => setDocumentType(event.target.value)}>{requirements?.all_types.map((type) => <option key={type} value={type}>{type === "Other" ? "Other (Optional)" : type}</option>)}</select>
+        </label>
+        <label className="primary verification-file-picker"><UploadIcon/>Choose and upload files<input type="file" accept={ACCEPT} multiple onChange={(event) => { void uploadFiles(event.currentTarget.files); event.currentTarget.value = ""; }}/></label>
+        <div className="verification-upload-cards" aria-live="polite">
+          {cards.map((card) => <article className={`verification-upload-card ${card.status.toLowerCase()}`} key={card.id}>
+            <span className={`verification-upload-card-icon ${card.status === "Uploaded" ? "success" : card.status === "Failed" ? "failed" : ""}`}>{card.status === "Uploaded" ? <CheckIcon/> : <FileIcon/>}</span>
+            <div className="verification-upload-card-details"><strong title={card.name}>{card.name}</strong><span>{card.documentType} · {formatSize(card.size)} · {card.status === "Uploaded" ? "Saved to Tradexa" : card.status === "Uploading" ? "Uploading…" : "Failed"}</span>{card.error && <small role="alert">{card.error}</small>}</div>
+            <div className="verification-upload-card-actions"><button className="verification-icon-action" onClick={() => setCards((current) => current.filter((item) => item.id !== card.id))} aria-label={`Dismiss ${card.name}`} title="Dismiss">×</button></div>
+          </article>)}
+        </div>
+        <div className="verification-submit-controls">
+          <div><strong>{missingTypes.length === 0 ? "All required document types are uploaded." : "Required documents are still missing."}</strong>
+            {missingTypes.length > 0 && <p>Upload at least one file for: {missingTypes.join(", ")}.</p>}
+          </div>
+          <button className="primary" onClick={() => void submit()} disabled={busy || missingTypes.length > 0 || cards.some((card) => card.status === "Uploading")}>{hasSubmitted ? (verificationOn ? "Rerun AI Verification" : "Submit again") : verificationOn ? "Submit for AI Verification" : "Submit documents"}</button>
+        </div>
       </section>}
+      <section className="panel verification-results">
+        <div className="verification-results-head"><div><h2>Verification results</h2><p>Only outcomes returned by the verification service are shown as verified.</p></div><label className="small-search"><span className="sr-only">Search uploaded documents</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search documents"/></label></div>
+        {!list ? <p className="verification-empty" role="status">Loading documents…</p> : rows.length === 0 && missingTypes.length === 0
+          ? <p className="verification-empty">No documents uploaded for this request yet.</p>
+          : <div className="verification-table-wrap"><table className="verification-table">
+            <thead><tr><th>Document</th><th>Verification Status</th><th>Issues Found</th><th>Action</th></tr></thead>
+            <tbody>{rows.flatMap((document) => {
+              const latest = document.versions.at(-1);
+              const verification = document.verification;
+              const unresolved = verification?.issues.filter((issue) => !issue.resolved).length ?? 0;
+              const row = <tr key={document.id}>
+                <td><div className="verification-file-cell"><span className={`file-tile ${verification?.status === "ISSUES_FOUND" ? "red" : verification?.status === "VERIFIED" ? "green" : "blue"}`}><FileIcon/></span><div><strong>{document.document_type}</strong>{verification?.identified_document_type && <small>AI identified: {verification.identified_document_type}</small>}{latest && <p>{latest.filename} · {formatSize(latest.size)} · {document.versions.length} version{document.versions.length === 1 ? "" : "s"}</p>}</div></div></td>
+                <td><StatusBadge verification={verification}/>{verification?.job_error && <p className="verification-row-error">{verification.job_error}</p>}</td>
+                <td>{unresolved}</td>
+                <td><div className="verification-row-actions">
+                  <button className="text-button" onClick={() => void viewFile(document)}>View</button>
+                  <button className="text-button" onClick={() => setSelectedIssue({ documentId: document.id, issueId: verification?.issues[0]?.id ?? "" })} disabled={!verification?.issues.length}>View issues ({verification?.issues.length ?? 0})</button>
+                  <button className="text-button" onClick={() => setHistoryOpen(historyOpen === document.id ? undefined : document.id)}>{historyOpen === document.id ? "Hide history" : "History"}</button>
+                  {verificationOn && hasSubmitted && !closed && verification?.status !== "PROCESSING" && <button className="text-button" disabled={busy} onClick={() => void run(() => tradeApi.verify(document.id), "Verification started.")}>Verify again</button>}
+                  {!closed && <button className="text-button" disabled={busy} onClick={() => { if (window.confirm(`Remove ${document.document_type} from this request? Its versions stay in the record.`)) void run(() => tradeApi.removeDocument(document.id)); }}>Remove</button>}
+                  {!closed && <label className="verification-replace">Replace / add version<input type="file" accept={ACCEPT} onChange={(event) => { void uploadFiles(event.currentTarget.files, document); event.currentTarget.value = ""; }}/></label>}
+                </div></td>
+              </tr>;
+              if (historyOpen !== document.id) return [row];
+              return [row, <tr className="verification-history-row" key={`${document.id}-history`}><td colSpan={4}><strong>Version and verification history</strong><div>{[...document.versions].reverse().map((version) => {
+                const checks = document.history.filter((item) => item.version_id === version.id);
+                return <article key={version.id}><div><strong>v{version.version} · {version.filename}</strong><small>Uploaded {formatDate(version.uploaded_at)}</small><button className="text-button" onClick={() => void viewFile(document, version.id)}>Open</button></div>
+                  {checks.map((check) => <section key={check.id}><StatusBadge verification={check}/><span>Checked {formatDate(check.recorded_at)}</span>{check.issues.map((issue) => <p key={issue.id}>{issue.field}{issue.corrections.map((correction) => ` · Correction confirmed: ${correction.original_value} → ${correction.suggested_value}`)}{issue.human_reviews.map((item) => ` · Human review ${item.status.toLowerCase().replace("_", " ")}${item.comments ? `: ${item.comments}` : ""}`)}</p>)}</section>)}
+                </article>;
+              })}</div></td></tr>];
+            })}
+            {missingTypes.map((type) => <tr key={`missing-${type}`}><td><div className="verification-file-cell"><span className="file-tile blue"><FileIcon/></span><div><strong>{type}</strong><p>Not uploaded yet</p></div></div></td><td><Pill tone="amber">Required</Pill></td><td>—</td><td>{!closed && <label className="verification-replace">Upload<input type="file" accept={ACCEPT} onChange={(event) => { void uploadFiles(event.currentTarget.files, undefined, type); event.currentTarget.value = ""; }}/></label>}</td></tr>)}
+            </tbody>
+          </table></div>}
+      </section>
+      {agentAccessBlocker
+        ? <section className="verification-next-step locked" aria-live="polite">
+          <div><span className="eyebrow">NEXT STEP</span><h2><LockIcon/>Complete document verification to access C&amp;F Agents.</h2><p>{agentAccessBlocker}</p></div>
+          <button className="primary" disabled aria-disabled="true"><LockIcon/>Find C&amp;F Agent</button>
+        </section>
+        : <section className="verification-next-step" aria-live="polite">
+          <div><span className="eyebrow">NEXT STEP</span><h2>{request.assignment ? `Your C&F agent: ${request.assignment.agent_company}` : "Continue with a clearing & forwarding agent"}</h2><p>{request.assignment ? "Follow the clearance progress on the Clearance page." : verificationOn ? "Find an agent and authorize them for this import request." : "AI verification isn't connected, so your agent reviews the documents. Find an agent and authorize them for this import request."}</p></div>
+          <button className="primary" onClick={() => onFindAgent(request.id, Boolean(request.assignment))}>{request.assignment ? "View clearance" : "Find C&F Agent"}</button>
+        </section>}
+    </>}
+    {requests && requests.length === 0 && !creating && <section className="verification-next-step"><div><span className="eyebrow">GET STARTED</span><h2>Create your first import request</h2><p>Each import request gets a Tradexa reference. Upload its documents, verify them and authorize a C&amp;F agent.</p></div><button className="primary" onClick={() => setCreating(true)} disabled={!requirements}>New import request</button></section>}
 
     {selectedIssueInfo && <div className="modal-backdrop" onClick={() => { setSelectedIssue(undefined); setSuggestion(undefined); }}><section className="modal verification-issue-modal" role="dialog" aria-modal="true" aria-labelledby="verification-issue-title" onClick={(event) => event.stopPropagation()}>
       <div className="modal-top"><div><span className="kicker">DOCUMENT ISSUE</span><h2 id="verification-issue-title">{selectedIssueInfo.issue.field}</h2></div><button aria-label="Close issue details" onClick={() => { setSelectedIssue(undefined); setSuggestion(undefined); }}>×</button></div>
-      <p className="verification-issue-document">{latestVersion(selectedIssueInfo.document)?.name} · {selectedIssueInfo.document.type}</p>
-      {selectedIssueInfo.document.issues.length > 1 && <label className="verification-issue-select">Affected issue<select value={selectedIssueInfo.issue.id} onChange={(event) => setSelectedIssue({ documentId: selectedIssueInfo.document.id, issueId: event.target.value })}>{selectedIssueInfo.document.issues.map((issue) => <option value={issue.id} key={issue.id}>{issue.field}</option>)}</select></label>}
-      <dl className="verification-issue-values"><div><dt>Extracted value</dt><dd>{selectedIssueInfo.issue.extractedValue || "Not provided by verification service"}</dd></div><div><dt>Expected / matching value</dt><dd>{selectedIssueInfo.issue.expectedValue || "Not provided by verification service"}</dd></div></dl>
+      <p className="verification-issue-document">{selectedIssueInfo.document.versions.at(-1)?.filename} · {selectedIssueInfo.document.document_type}</p>
+      {selectedIssueInfo.verification.issues.length > 1 && <label className="verification-issue-select">Affected issue<select value={selectedIssueInfo.issue.id} onChange={(event) => { setSuggestion(undefined); setSelectedIssue({ documentId: selectedIssueInfo.document.id, issueId: event.target.value }); }}>{selectedIssueInfo.verification.issues.map((issue) => <option value={issue.id} key={issue.id}>{issue.field}{issue.resolved ? " (resolved)" : ""}</option>)}</select></label>}
+      <dl className="verification-issue-values"><div><dt>Extracted value</dt><dd>{selectedIssueInfo.issue.extracted_value || "Not provided by verification service"}</dd></div><div><dt>Expected / matching value</dt><dd>{selectedIssueInfo.issue.expected_value || "Not provided by verification service"}</dd></div></dl>
       <p className="verification-issue-explanation">{selectedIssueInfo.issue.explanation}</p>
-      <p className="verification-source">Source: {selectedIssueInfo.issue.sourceDocument || latestVersion(selectedIssueInfo.document)?.name || "Not provided"}{selectedIssueInfo.issue.page ? ` · Page ${selectedIssueInfo.issue.page}` : ""}</p>
-      {selectedIssueInfo.issue.corrections.map((correction, index) => <div className="verification-correction-history" key={`${correction.confirmedAt}-${index}`}><strong>Importer-confirmed correction</strong><p>{correction.originalValue} → {correction.suggestedValue}</p><small>{new Date(correction.confirmedAt).toLocaleString()}</small></div>)}
-      {selectedIssueInfo.issue.humanReviews.map((review) => <div className="verification-review-history" key={review.id}><strong>Human verification · {review.status}</strong><p>{review.reviewer ? `Reviewer: ${review.reviewer}` : "Reviewer assignment pending"}</p><p>Fee: {review.currency} {review.fee.toLocaleString()}</p>{review.comments && <p>{review.comments}</p>}{review.correctedResult && <p>Corrected result: {review.correctedResult}</p>}{review.paymentUrl && <p><a href={review.paymentUrl} rel="noreferrer">Continue to secure payment</a></p>}<button className="text-button" onClick={() => void refreshHumanReview(selectedIssueInfo.document.id, selectedIssueInfo.issue.id, review.id)} disabled={isBusy}>Refresh review status</button></div>)}
+      <p className="verification-source">Source: {selectedIssueInfo.issue.source_document || selectedIssueInfo.document.versions.at(-1)?.filename || "Not provided"}{selectedIssueInfo.issue.page ? ` · Page ${selectedIssueInfo.issue.page}` : ""}</p>
+      {selectedIssueInfo.issue.corrections.map((correction, index) => <div className="verification-correction-history" key={`${correction.confirmed_at}-${index}`}><strong>Importer-confirmed correction</strong><p>{correction.original_value} → {correction.suggested_value}</p><small>{formatDate(correction.confirmed_at)}</small></div>)}
+      {selectedIssueInfo.issue.human_reviews.map((item) => <div className="verification-review-history" key={item.id}><strong>Human verification · {item.status.toLowerCase().replace("_", " ")}</strong><p>{item.reviewer ? `Reviewer: ${item.reviewer}` : "Reviewer assignment pending"}</p><p>Fee paid: {formatMoney(item.fee, item.currency)}</p>{item.comments && <p>{item.comments}</p>}{item.corrected_result && <p>Corrected result: {item.corrected_result}</p>}{item.status !== "COMPLETED" && item.status !== "CANCELLED" && <button className="text-button" onClick={() => void refreshReview(item.id)} disabled={busy}>Refresh review status</button>}</div>)}
       {!selectedIssueInfo.issue.resolved && <div className="verification-resolution-actions">
-        <section><h3>AI correction</h3><p>AI suggestions use available document evidence. Your uploaded file is never edited.</p><button className="secondary" onClick={() => void requestSuggestion()} disabled={isBusy}>Suggest a correction</button>
-          {suggestion && <div className="verification-suggestion"><p><strong>Original:</strong> {suggestion.originalValue}</p><p><strong>Suggested:</strong> {suggestion.suggestedValue}</p><p>{suggestion.explanation}</p><button className="primary" onClick={() => void confirmCorrection()} disabled={isBusy}>Confirm and apply correction</button></div>}
+        <section><h3>AI correction</h3><p>AI suggestions use the document evidence. Your uploaded file is never edited.</p><button className="secondary" onClick={() => void requestSuggestion()} disabled={busy || !verificationOn}>{busy && !suggestion ? "Working…" : "Suggest a correction"}</button>
+          {suggestion && <div className="verification-suggestion"><p><strong>Original:</strong> {suggestion.originalValue}</p><p><strong>Suggested:</strong> {suggestion.suggestedValue}</p><p>{suggestion.explanation}</p><button className="primary" onClick={() => void confirmCorrection()} disabled={busy}>Confirm and apply correction</button></div>}
         </section>
-        <section><h3>Human verification · paid</h3><p>Request review by an available professional. The fee is shown before you authorize payment.</p><button className="secondary" onClick={() => void loadReviewQuote(selectedIssueInfo.document.id, selectedIssueInfo.issue.id)} disabled={isBusy}>Get review fee</button></section>
+        <section><h3>Human verification · paid</h3><p>A professional reviews this issue. The fee is shown before you pay.</p><button className="secondary" onClick={() => void loadReviewQuote(selectedIssueInfo.document, selectedIssueInfo.verification, selectedIssueInfo.issue)} disabled={busy || !requirements?.human_review_available}>{requirements?.human_review_available ? "Get review fee" : "Not available yet"}</button></section>
       </div>}
       {error && <p className="verification-alert" role="alert">{error}</p>}
     </section></div>}
 
-    {reviewIssue && reviewQuote && <div className="modal-backdrop" onClick={() => { setReviewIssue(undefined); setReviewQuote(undefined); }}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="review-quote-title" onClick={(event) => event.stopPropagation()}>
-      <div className="modal-top"><div><span className="kicker">PAID HUMAN VERIFICATION</span><h2 id="review-quote-title">Review fee</h2><p>The service fee is provided by the review service. No payment is simulated.</p></div><button aria-label="Close fee quote" onClick={() => { setReviewIssue(undefined); setReviewQuote(undefined); }}>×</button></div>
-      <div className="verification-review-fee"><span>Professional review</span><strong>{reviewQuote.currency} {reviewQuote.fee.toLocaleString()}</strong></div>
-      <p className="verification-issue-explanation">When you continue, the configured review/payment service will process your request and assign an available reviewer.</p>
-      <button className="primary full" onClick={() => void requestHumanReview()} disabled={isBusy}>Continue to payment and request review</button>
+    {review && <div className="modal-backdrop" onClick={() => setReview(undefined)}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="review-quote-title" onClick={(event) => event.stopPropagation()}>
+      <div className="modal-top"><div><span className="kicker">PAID HUMAN VERIFICATION</span><h2 id="review-quote-title">Review fee</h2><p>Charged by Tradexa. The review starts once payment succeeds.</p></div><button aria-label="Close fee quote" onClick={() => setReview(undefined)}>×</button></div>
+      <div className="verification-review-fee"><span>Professional review</span><strong>{formatMoney(review.fee, review.currency)}</strong></div>
+      <label className="verification-type">Pay with<select value={review.method} onChange={(event) => setReview({ ...review, method: event.target.value as PaymentMethod })}>{PAYMENT_METHODS.map((method) => <option key={method}>{method}</option>)}</select></label>
+      {error && <p className="verification-alert" role="alert">{error}</p>}
+      <button className="primary full" onClick={() => void payForReview()} disabled={busy}>{busy ? "Processing payment…" : `Pay ${formatMoney(review.fee, review.currency)} and request review`}</button>
     </section></div>}
+    {preview && <FilePreview file={preview.file} name={preview.name} onClose={() => setPreview(undefined)}/>}
   </>;
 }

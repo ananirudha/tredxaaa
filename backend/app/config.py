@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     MAX_BODY_BYTES: int = 2 * 1024 * 1024
     # Registration documents; matches MAX_DOCUMENT_BYTES in source/src/validation.ts.
     MAX_DOCUMENT_BYTES: int = 10 * 1024 * 1024
+    # Shipment / clearance documents; the Document Center has always allowed 20 MB.
+    MAX_TRADE_DOCUMENT_BYTES: int = 20 * 1024 * 1024
 
     # Where uploaded files live. "local" writes under UPLOAD_DIR (dev/tests); "s3" uses any
     # S3-compatible private bucket (AWS S3, Cloudflare R2, Supabase Storage).
@@ -74,6 +76,31 @@ class Settings(BaseSettings):
     PAYMENT_PROVIDER: Literal["mock"] = "mock"
     REGISTRATION_FEE_MINOR: int = 100_000  # poisha: 1,000 BDT
     REGISTRATION_FEE_CURRENCY: str = "BDT"
+    # Paid human review of a shipment document (default; editable in Application Admin).
+    HUMAN_REVIEW_FEE_MINOR: int = 20_000  # poisha: 200 BDT
+
+    # External AI services, called only by the server. Keys never reach the browser.
+    DOCUMENT_VERIFICATION_URL: str | None = None
+    DOCUMENT_VERIFICATION_API_KEY: SecretStr | None = None
+    DOCUMENT_VERIFICATION_HEALTH_URL: str | None = None
+    HUMAN_REVIEW_URL: str | None = None
+    HUMAN_REVIEW_API_KEY: SecretStr | None = None
+    HUMAN_REVIEW_HEALTH_URL: str | None = None
+    BILL_OF_ENTRY_URL: str | None = None
+    BILL_OF_ENTRY_API_KEY: SecretStr | None = None
+    BILL_OF_ENTRY_HEALTH_URL: str | None = None
+    AI_API_KEY_HEADER: str = "X-API-Key"
+    AI_REQUEST_TIMEOUT_SECONDS: float = 60
+    AI_HEALTH_TIMEOUT_SECONDS: float = 3
+    # Jobs left RUNNING longer than this are marked TIMED_OUT at startup.
+    AI_STALE_JOB_MINUTES: int = 10
+    # Tests run AI jobs inline (awaited) instead of as background tasks.
+    AI_JOBS_INLINE: bool = False
+
+    # Periodic checks (trade flags, licence expiry, AI failure alerts); one instance runs
+    # them at a time, guarded by a Postgres advisory lock.
+    PERIODIC_CHECKS_ENABLED: bool = True
+    PERIODIC_CHECK_SECONDS: int = 900
 
     RATE_LIMIT_ENABLED: bool = True
     # Use a shared store (for example redis://redis:6379) when running several API workers.
@@ -119,6 +146,23 @@ class Settings(BaseSettings):
                 "STORAGE_BACKEND=s3, or set ALLOW_LOCAL_STORAGE_IN_PRODUCTION=true."
             )
         return self
+
+    @field_validator(
+        "DOCUMENT_VERIFICATION_URL",
+        "HUMAN_REVIEW_URL",
+        "BILL_OF_ENTRY_URL",
+        "DOCUMENT_VERIFICATION_HEALTH_URL",
+        "HUMAN_REVIEW_HEALTH_URL",
+        "BILL_OF_ENTRY_HEALTH_URL",
+    )
+    @classmethod
+    def _service_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        value = value.strip().rstrip("/")
+        if not value.startswith(("https://", "http://")):
+            raise ValueError("must be an http(s) URL")
+        return value
 
     @property
     def frontend_origins(self) -> list[str]:

@@ -1,0 +1,687 @@
+"""AI jobs: created QUEUED in the request's transaction, run after commit (a background task,
+or inline in tests), finished as SUCCEEDED, FAILED or TIMED_OUT. Results are validated
+before anything is stored; a failed job stores nothing but its sanitised error."""
+
+import asyncio
+import json
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+
+import structlog
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.core.errors import AppError
+from app.core.rate_limit import enforce
+from app.core.security import now_utc
+from app.db import after_commit
+from app.models import (
+    AiJob,
+    AiJobKind,
+    AiJobStatus,
+    AuditOutcome,
+    BillOfEntryDraft,
+    CnfAssignment,
+    DocumentCorrection,
+    DocumentVerification,
+    DraftKind,
+    HumanReviewRequest,
+    HumanReviewStatus,
+    ImportRequest,
+    Payment,
+    PaymentStatus,
+    TradeDocument,
+    TradeDocumentVersion,
+    User,
+    VerificationResult,
+)
+from app.schemas.common import TRADE_DOCUMENT_LABELS
+from app.services import audit_service, notification_service, settings_service
+from app.services.ai import client
+from app.services.ai.client import ServiceError, ServiceName, ServiceTimeout
+from app.services.trade_constants import BOE_FIELDS
+from app.services.uploads import read_file
+
+log = structlog.get_logger(__name__)
+
+SERVICE_FOR_KIND: dict[AiJobKind, ServiceName] = {
+    AiJobKind.DOCUMENT_VERIFICATION: "document_verification",
+    AiJobKind.CORRECTION_SUGGEST: "document_verification",
+    AiJobKind.CORRECTION_CONFIRM: "document_verification",
+    AiJobKind.HUMAN_REVIEW_QUOTE: "human_review",
+    AiJobKind.HUMAN_REVIEW_REQUEST: "human_review",
+    AiJobKind.HUMAN_REVIEW_STATUS: "human_review",
+    AiJobKind.BILL_OF_ENTRY_DRAFT: "bill_of_entry",
+}
+NOT_CONFIGURED = {
+    "document_verification": "The AI document verification service is not connected yet.",
+    "human_review": "Paid human review is not available yet.",
+    "bill_of_entry": "The AI Bill of Entry service is not connected yet.",
+}
+FAILURE_ALERT_COUNT = 5
+FAILURE_ALERT_WINDOW = timedelta(minutes=15)
+
+_pending: set[asyncio.Task[None]] = set()
+
+
+def require_configured(service: ServiceName) -> None:
+    if client.endpoint(service) is None:
+        raise AppError(503, "AI_SERVICE_NOT_CONFIGURED", NOT_CONFIGURED[service])
+
+
+async def enqueue(
+    db: AsyncSession,
+    kind: AiJobKind,
+    user: User,
+    *,
+    entity_type: str,
+    entity_id: uuid.UUID,
+    payload: dict[str, Any],
+    attempt: int = 1,
+    retry_of: uuid.UUID | None = None,
+    ip: str | None = None,
+) -> AiJob:
+    service = SERVICE_FOR_KIND[kind]
+    require_configured(service)
+    limit = await settings_service.get(db, "ai_rate_limit_per_minute")
+    enforce("ai", [f"{limit}/minute"], f"user:{user.id}")
+    job = AiJob(
+        kind=kind,
+        status=AiJobStatus.QUEUED,
+        service=service,
+        requested_by=user.id,
+        entity_type=entity_type,
+        entity_id=str(entity_id),
+        payload=payload,
+        attempt=attempt,
+        retry_of=retry_of,
+        queued_at=now_utc(),
+    )
+    db.add(job)
+    await db.flush()
+    audit_service.record(
+        db,
+        "ai.job_queued",
+        actor_id=user.id,
+        target_user_id=user.id,
+        ip=ip,
+        entity_type="ai_job",
+        entity_id=job.id,
+        details={
+            "kind": kind.value,
+            "service": service,
+            "attempt": attempt,
+            "on": f"{entity_type}:{entity_id}",
+        },
+    )
+    schedule(db, job.id)
+    return job
+
+
+def schedule(db: AsyncSession, job_id: uuid.UUID) -> None:
+    async def start() -> None:
+        if get_settings().AI_JOBS_INLINE:
+            await run(job_id)
+            return
+        task = asyncio.create_task(run(job_id))
+        _pending.add(task)
+        task.add_done_callback(_pending.discard)
+
+    after_commit(db, start)
+
+
+# ---- execution ------------------------------------------------------------------------------
+
+
+@dataclass
+class Prepared:
+    method: str
+    path: str = ""
+    json: Any = None
+    data: dict[str, str] | None = None
+    files: list[tuple[str, tuple[str, bytes, str]]] | None = field(default=None, repr=False)
+    # Validates the body and stores the result; may return a follow-up call.
+    apply: Callable[[AsyncSession, AiJob, Any], Awaitable["Prepared | None"]] | None = None
+
+
+def _session() -> AsyncSession:
+    from app import db as app_db  # looked up at call time: tests swap SessionLocal
+
+    return app_db.SessionLocal()
+
+
+async def run(job_id: uuid.UUID) -> None:
+    async with _session() as session:
+        job = await session.get(AiJob, job_id, with_for_update=True)
+        if job is None or job.status is not AiJobStatus.QUEUED:
+            return
+        job.status = AiJobStatus.RUNNING
+        job.started_at = now_utc()
+        await session.commit()
+    started = time.monotonic()
+    http_status: int | None = None
+    try:
+        async with _session() as session:
+            job = await session.get(AiJob, job_id)
+            if job is None:  # pragma: no cover - guarded above
+                raise RuntimeError("job is missing")
+            timeout = float(await settings_service.get(session, "ai_timeout_seconds"))
+            prepared: Prepared | None = await PREPARE[job.kind](session, job)
+        while prepared is not None:
+            http_status, body = await client.call(
+                SERVICE_FOR_KIND[job.kind],
+                prepared.method,
+                prepared.path,
+                timeout=timeout,
+                json=prepared.json,
+                data=prepared.data,
+                files=prepared.files,
+            )
+            async with _session() as session:
+                job = await session.get(AiJob, job_id, with_for_update=True)
+                if job is None:  # pragma: no cover - guarded above
+                    raise RuntimeError("job is missing")
+                next_step = await prepared.apply(session, job, body) if prepared.apply else None
+                if next_step is None:
+                    _finish(job, AiJobStatus.SUCCEEDED, started, http_status)
+                    _audit_finish(session, job)
+                await session.commit()
+            prepared = next_step
+    except ServiceError as exc:
+        await _fail(job_id, exc, started)
+    except Exception as exc:  # never let a background task die silently
+        log.error("ai_job_crashed", job_id=str(job_id), error_type=type(exc).__name__)
+        await _fail(job_id, ServiceError("INTERNAL_ERROR", "The job failed unexpectedly."), started)
+
+
+def _finish(job: AiJob, status: AiJobStatus, started: float, http_status: int | None) -> None:
+    job.status = status
+    job.finished_at = now_utc()
+    job.duration_ms = int((time.monotonic() - started) * 1000)
+    job.http_status = http_status
+
+
+def _audit_finish(session: AsyncSession, job: AiJob) -> None:
+    audit_service.record(
+        session,
+        "ai.job_finished",
+        target_user_id=job.requested_by,
+        entity_type="ai_job",
+        entity_id=job.id,
+        outcome=AuditOutcome.SUCCESS
+        if job.status is AiJobStatus.SUCCEEDED
+        else AuditOutcome.FAILURE,
+        details={
+            "kind": job.kind.value,
+            "status": job.status.value,
+            "duration_ms": job.duration_ms,
+            "http_status": job.http_status,
+            "error_code": job.error_code,
+        },
+    )
+
+
+async def _fail(job_id: uuid.UUID, exc: ServiceError, started: float) -> None:
+    async with _session() as session:
+        job = await session.get(AiJob, job_id, with_for_update=True)
+        if job is None or job.status is not AiJobStatus.RUNNING:
+            return
+        status = AiJobStatus.TIMED_OUT if isinstance(exc, ServiceTimeout) else AiJobStatus.FAILED
+        _finish(job, status, started, exc.http_status)
+        job.error_code = exc.code[:64]
+        job.error_message = exc.message
+        await ON_FAILURE.get(job.kind, _nothing)(session, job)
+        _audit_finish(session, job)
+        await _alert_if_failing(session, job.service)
+        await session.commit()
+
+
+async def _nothing(session: AsyncSession, job: AiJob) -> None:
+    return None
+
+
+async def _alert_if_failing(session: AsyncSession, service: str) -> None:
+    since = now_utc() - FAILURE_ALERT_WINDOW
+    failures = await session.scalar(
+        select(func.count()).where(
+            AiJob.service == service,
+            AiJob.status.in_([AiJobStatus.FAILED, AiJobStatus.TIMED_OUT]),
+            AiJob.finished_at >= since,
+        )
+    )
+    if (failures or 0) >= FAILURE_ALERT_COUNT:
+        label = client.SERVICE_LABELS.get(service, service)  # type: ignore[call-overload]
+        await notification_service.notify_admins(
+            session,
+            "ai_service_failing",
+            f"{label} is failing",
+            f"{failures} jobs failed in the last 15 minutes.",
+            link={"page": "AdminAI"},
+            entity_type="ai_service",
+            entity_id=service,
+            event_key=now_utc().strftime("%Y%m%d%H"),  # at most one alert per service per hour
+        )
+
+
+async def timeout_stale_jobs() -> int:
+    """At startup: jobs a previous process left running are marked TIMED_OUT."""
+    cutoff = now_utc() - timedelta(minutes=get_settings().AI_STALE_JOB_MINUTES)
+    async with _session() as session:
+        result = await session.execute(
+            update(AiJob)
+            .where(
+                AiJob.status.in_([AiJobStatus.RUNNING, AiJobStatus.QUEUED]),
+                func.coalesce(AiJob.started_at, AiJob.queued_at) < cutoff,
+            )
+            .values(
+                status=AiJobStatus.TIMED_OUT,
+                finished_at=now_utc(),
+                error_code="STALE",
+                error_message="The server restarted before the job finished. Try again.",
+            )
+            .returning(AiJob.id)
+        )
+        ids = list(result.scalars())
+        if ids:
+            await session.execute(
+                update(DocumentVerification)
+                .where(
+                    DocumentVerification.ai_job_id.in_(ids),
+                    DocumentVerification.status == VerificationResult.PROCESSING,
+                )
+                .values(status=VerificationResult.FAILED)
+            )
+        await session.commit()
+        return len(ids)
+
+
+# ---- per-kind preparation and result handling ----------------------------------------------
+
+
+async def _version_context(
+    session: AsyncSession, version_id: uuid.UUID
+) -> tuple[TradeDocumentVersion, TradeDocument, ImportRequest]:
+    version = await session.get(TradeDocumentVersion, version_id)
+    if version is None:
+        raise ServiceError("NOT_FOUND", "The document version no longer exists.")
+    document = await session.get(TradeDocument, version.document_id)
+    if document is None:  # pragma: no cover - guarded above
+        raise RuntimeError("document is missing")
+    request = await session.get(ImportRequest, document.import_request_id)
+    if request is None:  # pragma: no cover - guarded above
+        raise RuntimeError("request is missing")
+    return version, document, request
+
+
+async def _prepare_verification(session: AsyncSession, job: AiJob) -> Prepared:
+    version, document, request = await _version_context(
+        session, uuid.UUID(job.payload["version_id"])
+    )
+    data = await read_file(version.storage_key)
+
+    async def apply(s: AsyncSession, j: AiJob, body: Any) -> Prepared | None:
+        parsed = client.parse_verification(body)
+        verification = await s.get(DocumentVerification, uuid.UUID(j.payload["verification_id"]))
+        if verification is None:  # pragma: no cover - guarded above
+            raise RuntimeError("verification is missing")
+        verification.status = VerificationResult(parsed["status"])
+        verification.issues = parsed["issues"]
+        verification.missing_documents = parsed["missingDocuments"]
+        verification.external_verification_id = parsed["verificationId"]
+        verification.identified_document_type = parsed["identifiedDocumentType"]
+        verification.recorded_at = now_utc()
+        return None
+
+    return Prepared(
+        "POST",
+        data={
+            "documentType": TRADE_DOCUMENT_LABELS[document.document_type],
+            "documentId": str(document.id),
+            "importRequestId": request.reference,
+        },
+        files=[("file", (version.original_filename, data, version.content_type))],
+        apply=apply,
+    )
+
+
+async def _verification_fail(session: AsyncSession, job: AiJob) -> None:
+    verification = await session.get(
+        DocumentVerification, uuid.UUID(job.payload["verification_id"])
+    )
+    if verification is not None and verification.status is VerificationResult.PROCESSING:
+        verification.status = VerificationResult.FAILED
+
+
+async def _issue_context(
+    session: AsyncSession, job: AiJob
+) -> tuple[DocumentVerification, dict[str, Any], TradeDocument, ImportRequest]:
+    verification = await session.get(
+        DocumentVerification, uuid.UUID(job.payload["verification_id"])
+    )
+    if verification is None:  # pragma: no cover - guarded above
+        raise RuntimeError("verification is missing")
+    issue = next(i for i in verification.issues if i["id"] == job.payload["issue_id"])
+    _, document, request = await _version_context(session, verification.version_id)
+    return verification, issue, document, request
+
+
+async def _prepare_suggest(session: AsyncSession, job: AiJob) -> Prepared:
+    verification, issue, document, request = await _issue_context(session, job)
+
+    async def apply(s: AsyncSession, j: AiJob, body: Any) -> Prepared | None:
+        j.result = client.parse_suggestion(body)
+        return None
+
+    return Prepared(
+        "POST",
+        "/corrections/suggest",
+        json={
+            "documentId": str(document.id),
+            "verificationId": verification.external_verification_id,
+            "issueId": issue["id"],
+            "extractedValue": issue.get("extractedValue"),
+            "expectedValue": issue.get("expectedValue"),
+            "importRequestId": request.reference,
+        },
+        apply=apply,
+    )
+
+
+async def _prepare_confirm(session: AsyncSession, job: AiJob) -> Prepared:
+    verification, issue, document, request = await _issue_context(session, job)
+    suggestion = job.payload["suggestion"]
+
+    async def apply(s: AsyncSession, j: AiJob, body: Any) -> Prepared | None:
+        client.parse_confirmation(body)
+        s.add(
+            DocumentCorrection(
+                verification_id=verification.id,
+                issue_id=issue["id"],
+                original_value=suggestion["originalValue"],
+                suggested_value=suggestion["suggestedValue"],
+                explanation=suggestion["explanation"],
+                ai_job_id=j.id,
+                confirmed_by=j.requested_by,
+            )
+        )
+        audit_service.record(
+            s,
+            "trade.correction_confirmed",
+            actor_id=j.requested_by,
+            target_user_id=j.requested_by,
+            entity_type="document_verification",
+            entity_id=verification.id,
+            details={"issue_id": issue["id"], "import_request": request.reference},
+        )
+        return None
+
+    return Prepared(
+        "POST",
+        "/corrections/confirm",
+        json={
+            "documentId": str(document.id),
+            "verificationId": verification.external_verification_id,
+            "issueId": issue["id"],
+            "originalValue": suggestion["originalValue"],
+            "suggestedValue": suggestion["suggestedValue"],
+            "importRequestId": request.reference,
+        },
+        apply=apply,
+    )
+
+
+async def _apply_review(s: AsyncSession, j: AiJob, review: HumanReviewRequest, body: Any) -> None:
+    parsed = client.parse_review(body)
+    previous = review.status
+    review.external_review_id = parsed["id"]
+    review.status = HumanReviewStatus(parsed["status"])
+    review.reviewer_name = parsed["reviewer"]
+    review.comments = parsed["comments"]
+    review.corrected_result = parsed["correctedResult"]
+    if previous is not review.status:
+        audit_service.record(
+            s,
+            "trade.human_review_updated",
+            target_user_id=review.requested_by,
+            entity_type="human_review",
+            entity_id=review.id,
+            details={"from": previous.value, "to": review.status.value},
+        )
+        await notification_service.notify(
+            s,
+            [review.requested_by],
+            "human_review_update",
+            f"Human review: {parsed['status'].replace('_', ' ').lower()}",
+            parsed["comments"] or "",
+            link={"page": "Documents"},
+            entity_type="human_review",
+            entity_id=review.id,
+            event_key=review.status.value,
+        )
+
+
+async def _prepare_review_request(session: AsyncSession, job: AiJob) -> Prepared:
+    review = await session.get(HumanReviewRequest, uuid.UUID(job.payload["review_id"]))
+    if review is None:  # pragma: no cover - guarded above
+        raise RuntimeError("review is missing")
+    _, document, request = await _version_context(session, review.document_version_id)
+    payment = await session.scalar(
+        select(Payment).where(
+            Payment.human_review_request_id == review.id,
+            Payment.status == PaymentStatus.SUCCEEDED,
+        )
+    )
+    verification = (
+        await session.get(DocumentVerification, review.verification_id)
+        if review.verification_id
+        else None
+    )
+    review_id, fee, currency = review.id, review.fee_minor, review.currency
+    payment_ref = payment.provider_ref if payment else None
+    issue_id = review.issue_id
+
+    async def after_quote(s: AsyncSession, j: AiJob, body: Any) -> Prepared | None:
+        quote_id = client.parse_quote(body)
+
+        async def after_request(s2: AsyncSession, j2: AiJob, body2: Any) -> Prepared | None:
+            current = await s2.get(HumanReviewRequest, review_id)
+            if current is None:  # pragma: no cover - guarded above
+                raise RuntimeError("current is missing")
+            await _apply_review(s2, j2, current, body2)
+            return None
+
+        return Prepared(
+            "POST",
+            "/requests",
+            json={
+                "documentId": str(document.id),
+                "issueId": issue_id,
+                "importRequestId": request.reference,
+                "verificationId": verification.external_verification_id if verification else None,
+                "quoteId": quote_id,
+                "paid": True,
+                "paymentReference": payment_ref,
+                "fee": fee / 100,
+                "currency": currency,
+            },
+            apply=after_request,
+        )
+
+    return Prepared(
+        "POST",
+        "/quote",
+        json={"documentId": str(document.id), "issueId": issue_id},
+        apply=after_quote,
+    )
+
+
+async def _prepare_review_status(session: AsyncSession, job: AiJob) -> Prepared:
+    review = await session.get(HumanReviewRequest, uuid.UUID(job.payload["review_id"]))
+    if review is None or not review.external_review_id:  # pragma: no cover
+        raise RuntimeError("review is missing")
+    review_id = review.id
+
+    async def apply(s: AsyncSession, j: AiJob, body: Any) -> Prepared | None:
+        current = await s.get(HumanReviewRequest, review_id)
+        if current is None:  # pragma: no cover - guarded above
+            raise RuntimeError("current is missing")
+        await _apply_review(s, j, current, body)
+        return None
+
+    from urllib.parse import quote
+
+    return Prepared("GET", f"/requests/{quote(review.external_review_id, safe='')}", apply=apply)
+
+
+async def _prepare_bill_of_entry(session: AsyncSession, job: AiJob) -> Prepared:
+    assignment = await session.get(CnfAssignment, uuid.UUID(job.payload["assignment_id"]))
+    if assignment is None:  # pragma: no cover - guarded above
+        raise RuntimeError("assignment is missing")
+    request = await session.get(ImportRequest, assignment.import_request_id)
+    if request is None:  # pragma: no cover - guarded above
+        raise RuntimeError("request is missing")
+    based_on = job.payload["based_on"]
+    files = []
+    documents = []
+    for item in based_on:
+        version = await session.get(TradeDocumentVersion, uuid.UUID(item["versionId"]))
+        if version is None:
+            raise ServiceError("NOT_FOUND", "A document version no longer exists.")
+        status = await session.scalar(
+            select(DocumentVerification.status)
+            .where(DocumentVerification.version_id == version.id)
+            .order_by(DocumentVerification.recorded_at.desc())
+            .limit(1)
+        )
+        documents.append({**item, "verificationStatus": status.value if status else None})
+        files.append(
+            (
+                "files",
+                (
+                    version.original_filename,
+                    await read_file(version.storage_key),
+                    version.content_type,
+                ),
+            )
+        )
+    assignment_id = assignment.id
+
+    async def apply(s: AsyncSession, j: AiJob, body: Any) -> Prepared | None:
+        parsed = client.parse_bill_of_entry(body, BOE_FIELDS)
+        locked = await s.get(CnfAssignment, assignment_id, with_for_update=True)
+        if locked is None:  # pragma: no cover - guarded above
+            raise RuntimeError("locked is missing")
+        finalized = await s.scalar(
+            select(func.count()).where(
+                BillOfEntryDraft.assignment_id == assignment_id,
+                BillOfEntryDraft.kind == DraftKind.FINALIZED,
+            )
+        )
+        if finalized:
+            raise ServiceError(
+                "DRAFT_ALREADY_FINALIZED", "The Bill of Entry was finalized meanwhile."
+            )
+        version = (
+            await s.scalar(
+                select(func.max(BillOfEntryDraft.version)).where(
+                    BillOfEntryDraft.assignment_id == assignment_id
+                )
+            )
+            or 0
+        ) + 1
+        draft = BillOfEntryDraft(
+            assignment_id=assignment_id,
+            version=version,
+            kind=DraftKind.AI_DRAFT,
+            fields=parsed["fields"],
+            missing_information=parsed["missingInformation"],
+            inconsistencies=parsed["inconsistencies"],
+            based_on=based_on,
+            ai_job_id=j.id,
+            external_draft_id=parsed["draftId"],
+            created_by=j.requested_by,
+        )
+        s.add(draft)
+        await s.flush()
+        audit_service.record(
+            s,
+            "trade.bill_of_entry_created",
+            actor_id=j.requested_by,
+            entity_type="assignment",
+            entity_id=assignment_id,
+            details={"version": version, "kind": "AI_DRAFT"},
+        )
+        return None
+
+    return Prepared(
+        "POST",
+        data={
+            "importRequestId": request.reference,
+            "caseId": str(assignment.id),
+            "documents": json.dumps(documents),
+        },
+        files=files,
+        apply=apply,
+    )
+
+
+PREPARE: dict[AiJobKind, Callable[[AsyncSession, AiJob], Awaitable[Prepared]]] = {
+    AiJobKind.DOCUMENT_VERIFICATION: _prepare_verification,
+    AiJobKind.CORRECTION_SUGGEST: _prepare_suggest,
+    AiJobKind.CORRECTION_CONFIRM: _prepare_confirm,
+    AiJobKind.HUMAN_REVIEW_REQUEST: _prepare_review_request,
+    AiJobKind.HUMAN_REVIEW_STATUS: _prepare_review_status,
+    AiJobKind.BILL_OF_ENTRY_DRAFT: _prepare_bill_of_entry,
+}
+ON_FAILURE: dict[AiJobKind, Callable[[AsyncSession, AiJob], Awaitable[None]]] = {
+    AiJobKind.DOCUMENT_VERIFICATION: _verification_fail,
+}
+
+
+# ---- user-facing ----------------------------------------------------------------------------
+
+
+async def get_own(db: AsyncSession, user: User, job_id: uuid.UUID) -> AiJob:
+    job = await db.scalar(select(AiJob).where(AiJob.id == job_id, AiJob.requested_by == user.id))
+    if job is None:
+        raise AppError(404, "NOT_FOUND", "Job not found.")
+    return job
+
+
+async def retry(db: AsyncSession, user: User, job_id: uuid.UUID, ip: str | None) -> AiJob:
+    """The user's retry of a failed job: a new job row with attempt + 1."""
+    job = await get_own(db, user, job_id)
+    if job.status not in (AiJobStatus.FAILED, AiJobStatus.TIMED_OUT):
+        raise AppError(409, "JOB_NOT_RETRYABLE", "Only failed jobs can be retried.")
+    newer = await db.scalar(select(AiJob.id).where(AiJob.retry_of == job.id))
+    if newer is not None:
+        raise AppError(409, "JOB_NOT_RETRYABLE", "This job has already been retried.")
+    payload = dict(job.payload)
+    if job.kind is AiJobKind.DOCUMENT_VERIFICATION:
+        verification = DocumentVerification(
+            version_id=uuid.UUID(payload["version_id"]),
+            status=VerificationResult.PROCESSING,
+            requested_by=user.id,
+        )
+        db.add(verification)
+        await db.flush()
+        payload["verification_id"] = str(verification.id)
+    new_job = await enqueue(
+        db,
+        job.kind,
+        user,
+        entity_type=job.entity_type or "",
+        entity_id=uuid.UUID(job.entity_id) if job.entity_id else uuid.uuid4(),
+        payload=payload,
+        attempt=job.attempt + 1,
+        retry_of=job.id,
+        ip=ip,
+    )
+    if job.kind is AiJobKind.DOCUMENT_VERIFICATION:
+        verification.ai_job_id = new_job.id
+    return new_job

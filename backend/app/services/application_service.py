@@ -5,6 +5,7 @@ import re
 import secrets
 import unicodedata
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,24 +21,29 @@ from app.core.security import now_utc
 from app.db import after_commit, on_rollback
 from app.models import (
     ApplicationDocument,
+    ApplicationReview,
     ApplicationStatus,
     BusinessApplication,
     DocumentKind,
     Payment,
+    PaymentPurpose,
     PaymentStatus,
+    ReviewDecision,
     Role,
     User,
 )
 from app.models.application import application_reference_seq
+from app.models.enums import EDITABLE_APPLICATION_STATUSES
 from app.schemas.application import (
     DISPLAY_TO_PAYMENT_METHOD,
     ApplicationOut,
     BusinessIn,
+    ChangesRequestedOut,
     LegalIn,
     PayIn,
     PersonalIn,
 )
-from app.services import audit_service, email_service
+from app.services import audit_service, email_service, notification_service, settings_service
 from app.services.payments import get_provider
 from app.services.storage import StorageError, StorageNotFound, get_storage
 
@@ -113,9 +119,10 @@ async def get_or_create(
 
 
 async def editable(db: AsyncSession, user: User, ip: str | None) -> BusinessApplication:
-    """The user's application, locked for this transaction, while it is still a draft."""
+    """The user's application, locked for this transaction, while the applicant may edit it
+    (a draft, or after an administrator asked for changes)."""
     application = await get_or_create(db, user, ip, for_update=True)
-    if application.status is not ApplicationStatus.DRAFT:
+    if application.status not in EDITABLE_APPLICATION_STATUSES:
         raise AppError(409, "APPLICATION_LOCKED", LOCKED_MESSAGE)
     return application
 
@@ -202,7 +209,9 @@ def _legal_data(app: BusinessApplication) -> dict[str, Any]:
     }
 
 
-def step_errors(app: BusinessApplication) -> dict[int, dict[str, str]]:
+def step_errors(
+    app: BusinessApplication, required: Sequence[DocumentKind] = REQUIRED_DOCUMENTS
+) -> dict[int, dict[str, str]]:
     """Field errors per step (2-5) for the stored values; an empty dict means complete."""
     role = Role(app.account_type)
     personal = _model_errors(PersonalIn, _personal_data(app))
@@ -219,19 +228,25 @@ def step_errors(app: BusinessApplication) -> dict[int, dict[str, str]]:
     present = {DocumentKind(d.kind) for d in app.documents}
     documents = {
         f"documents.{kind.value}": f"Upload the {document_label(kind, role)}."
-        for kind in REQUIRED_DOCUMENTS
+        for kind in required
         if kind not in present
     }
     return {2: personal, 3: business, 4: legal, 5: documents}
 
 
-def completed_steps(app: BusinessApplication) -> list[int]:
-    return [step for step, errors in step_errors(app).items() if not errors]
+def completed_steps(
+    app: BusinessApplication, required: Sequence[DocumentKind] = REQUIRED_DOCUMENTS
+) -> list[int]:
+    return [step for step, errors in step_errors(app, required).items() if not errors]
 
 
-def require_complete(app: BusinessApplication) -> None:
+async def required_documents(db: AsyncSession, app: BusinessApplication) -> list[DocumentKind]:
+    return await settings_service.required_registration_documents(db, Role(app.account_type))
+
+
+async def require_complete(db: AsyncSession, app: BusinessApplication) -> None:
     missing: dict[str, str] = {}
-    for errors in step_errors(app).values():
+    for errors in step_errors(app, await required_documents(db, app)).values():
         missing.update(errors)
     if missing:
         raise AppError(
@@ -246,17 +261,42 @@ def has_paid(app: BusinessApplication) -> bool:
     return any(p.status is PaymentStatus.SUCCEEDED for p in app.payments)
 
 
-def to_out(app: BusinessApplication) -> ApplicationOut:
+async def latest_review(db: AsyncSession, app: BusinessApplication) -> ApplicationReview | None:
+    review: ApplicationReview | None = await db.scalar(
+        select(ApplicationReview)
+        .where(ApplicationReview.application_id == app.id)
+        .order_by(ApplicationReview.created_at.desc())
+        .limit(1)
+    )
+    return review
+
+
+async def to_out(db: AsyncSession, app: BusinessApplication) -> ApplicationOut:
     settings = get_settings()
-    steps = completed_steps(app)
+    values = await settings_service.get_many(db, "registration_fee_minor", "review_sla_hours")
+    required = await required_documents(db, app)
+    steps = completed_steps(app, required)
+    changes = None
+    if app.status is ApplicationStatus.CHANGES_REQUESTED:
+        review = await latest_review(db, app)
+        if review is not None and review.decision is ReviewDecision.CHANGES_REQUESTED:
+            changes = ChangesRequestedOut(
+                message=review.note or "",
+                documents=[DocumentKind(k).value for k in review.requested_documents or []],
+                steps=list(review.requested_steps or []),
+                requested_at=review.created_at,
+            )
     return ApplicationOut.build(
         app,
         completed_steps=steps,
         can_pay=(
             app.status is ApplicationStatus.DRAFT and steps == [2, 3, 4, 5] and not has_paid(app)
         ),
-        fee_amount=settings.REGISTRATION_FEE_MINOR,
+        fee_amount=values["registration_fee_minor"],
         fee_currency=settings.REGISTRATION_FEE_CURRENCY,
+        required_documents=[k.value for k in required],
+        review_sla_hours=values["review_sla_hours"],
+        changes_requested=changes,
     )
 
 
@@ -475,11 +515,13 @@ async def read_document(app: BusinessApplication, kind: DocumentKind) -> StoredF
 async def submit(
     db: AsyncSession, user: User, app: BusinessApplication, ip: str | None
 ) -> BusinessApplication:
-    require_complete(app)
+    await require_complete(db, app)
     if not has_paid(app):
         raise AppError(
             409, "PAYMENT_REQUIRED", "Complete the registration payment before submitting."
         )
+    if app.status is ApplicationStatus.CHANGES_REQUESTED:
+        return await _resubmit(db, user, app, ip)
     now = now_utc()
     sequence = await db.scalar(select(application_reference_seq.next_value()))
     app.reference = f"TRX-{now.year}-{int(sequence or 0):06d}"
@@ -504,6 +546,78 @@ async def submit(
         "application_received.html",
         name=user.first_name,
         reference=app.reference,
+    )
+    await notification_service.notify_admins(
+        db,
+        "application_submitted",
+        f"New application {app.reference}",
+        f"{app.company_name or user.full_name} ({app.account_type.value.replace('_', ' ').title()})"
+        " submitted a business application for review.",
+        link={"page": "AdminVerification", "id": str(app.id)},
+        entity_type="application",
+        entity_id=app.id,
+        event_key="submitted",
+    )
+    return app
+
+
+async def _resubmit(
+    db: AsyncSession, user: User, app: BusinessApplication, ip: str | None
+) -> BusinessApplication:
+    """Back into the queue with the same reference; the original payment still counts.
+
+    Every document the administrator asked for must have been uploaded again since then.
+    """
+    request = await latest_review(db, app)
+    if request is not None and request.decision is ReviewDecision.CHANGES_REQUESTED:
+        role = Role(app.account_type)
+        stale = {
+            f"documents.{kind.value}": f"Upload a new {document_label(kind, role)}."
+            for kind in (DocumentKind(k) for k in request.requested_documents or [])
+            if not any(d.kind is kind and d.uploaded_at > request.created_at for d in app.documents)
+        }
+        if stale:
+            raise AppError(
+                409,
+                "APPLICATION_INCOMPLETE",
+                "Upload the documents our team asked for before submitting again.",
+                stale,
+            )
+    now = now_utc()
+    app.status = ApplicationStatus.SUBMITTED
+    app.resubmitted_at = now
+    review = ApplicationReview(
+        application_id=app.id, decision=ReviewDecision.RESUBMITTED, reviewer_id=None
+    )
+    db.add(review)
+    await db.flush()
+    audit_service.record(
+        db,
+        "application.resubmitted",
+        actor_id=user.id,
+        target_user_id=user.id,
+        ip=ip,
+        entity_type="application",
+        entity_id=app.id,
+        details={"application_id": str(app.id), "reference": app.reference},
+    )
+    email_service.queue(
+        db,
+        user.email,
+        f"We received your updated Tradexa application ({app.reference})",
+        "application_received.html",
+        name=user.first_name,
+        reference=app.reference,
+    )
+    await notification_service.notify_admins(
+        db,
+        "application_resubmitted",
+        f"Application {app.reference} resubmitted",
+        f"{app.company_name or user.full_name} sent the additional information you asked for.",
+        link={"page": "AdminVerification", "id": str(app.id)},
+        entity_type="application",
+        entity_id=app.id,
+        event_key=f"resubmitted:{review.id}",
     )
     return app
 
@@ -533,18 +647,22 @@ async def pay(
         repeated = next((p for p in app.payments if p.idempotency_key == idempotency_key), None)
         if repeated is not None:
             return repeated
-    if app.status is not ApplicationStatus.DRAFT:
+    if app.status not in EDITABLE_APPLICATION_STATUSES:
         raise AppError(409, "APPLICATION_LOCKED", LOCKED_MESSAGE)
-    require_complete(app)
     if has_paid(app):
         raise AppError(409, "ALREADY_PAID", "The registration fee has already been paid.")
+    await require_complete(db, app)
 
     provider = get_provider(settings, simulate_failure=data.simulate_failure)
+    fee = await settings_service.get(db, "registration_fee_minor")
     payment = Payment(
+        purpose=PaymentPurpose.REGISTRATION,
         application_id=app.id,
+        payer_id=user.id,
+        is_test=provider.name == "mock",
         method=DISPLAY_TO_PAYMENT_METHOD[data.method],
         status=PaymentStatus.PENDING,
-        amount_minor=settings.REGISTRATION_FEE_MINOR,  # never from the client
+        amount_minor=fee,  # from platform settings at charge time, never from the client
         currency=settings.REGISTRATION_FEE_CURRENCY,
         provider=provider.name,
         idempotency_key=idempotency_key,
@@ -575,7 +693,23 @@ async def pay(
             "amount_minor": payment.amount_minor,
             "currency": payment.currency,
             "provider": payment.provider,
+            "is_test": payment.is_test,
         },
+        entity_type="payment",
+        entity_id=payment.id,
     )
     await db.flush()
+    if result.status is PaymentStatus.FAILED:
+        failures = sum(1 for p in app.payments if p.status is PaymentStatus.FAILED)
+        if failures == 3:
+            await notification_service.notify_admins(
+                db,
+                "payment_failed_repeatedly",
+                "Registration payment failed 3 times",
+                f"{app.company_name or user.full_name} could not pay the registration fee.",
+                link={"page": "AdminUsers", "id": str(user.id)},
+                entity_type="application",
+                entity_id=app.id,
+                event_key="payment_failed:3",
+            )
     return payment

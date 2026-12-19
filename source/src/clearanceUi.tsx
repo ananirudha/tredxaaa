@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { downloadBlob } from "./clearanceStore";
+import { downloadBlob } from "./tradeApi";
 
 export function Pill({ tone = "blue", children }: { tone?: string; children: React.ReactNode }) {
   return <span className={`badge ${tone}`}><span className="badge-dot"/>{children}</span>;
@@ -20,8 +20,18 @@ export function Glyph({ name, size = 16 }: { name: keyof typeof paths | string; 
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
 
-export function verificationTone(status: string): string {
-  return status === "Verified" ? "green" : status === "Issues Found" ? "red" : status === "Processing" ? "blue" : "amber";
+/** Badge colour for a verification result code (VERIFIED, ISSUES_FOUND, ...). */
+export function verificationTone(status: string | null | undefined): string {
+  return status === "VERIFIED" ? "green" : status === "ISSUES_FOUND" || status === "FAILED" ? "red" : status === "PROCESSING" ? "blue" : "amber";
+}
+
+/** One-time notice for trade data saved by the old in-browser version of these pages. */
+export function LegacyDataNotice({ onDismiss }: { onDismiss: () => void }) {
+  return <div className="cf-pending" role="status"><Glyph name="alert"/><div>
+    <strong>Your trade data is now saved on Tradexa</strong>
+    <p>Documents and assignments you saved in this browser before this update stay on this device and are not moved to your account. Upload the files you still need again so your C&amp;F agent can see them.</p>
+    <button className="secondary" onClick={onDismiss}>Got it</button>
+  </div></div>;
 }
 
 /** In-page preview of a stored PDF or image, with download. */

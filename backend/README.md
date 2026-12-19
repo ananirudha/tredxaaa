@@ -90,14 +90,20 @@ app/
   main.py          app factory: middleware, routers under /api
   config.py        settings from .env (fails fast on missing or short secrets)
   db.py            async engine, one transaction per request, after-commit hooks
-  models/          users, refresh_tokens, email_otps, audit_logs,
-                   business_applications, application_documents, payments
-  schemas/         request/response models; role code <-> display string mapping
-  routers/         auth, users, applications, admin, health (thin)
-  services/        auth, otp, user, admin, email, audit, google_auth, application,
-                   storage (local disk or S3), payments/ (provider interface + mock)
+  models/          users, refresh_tokens, email_otps, audit_logs (append-only),
+                   business_applications, application_reviews, application_documents,
+                   payments, notifications, platform_settings, ai_jobs,
+                   trade (import requests, documents, verifications, assignments, ...),
+                   feedback (reviews, complaints)
+  schemas/         request/response models; codes <-> display strings (schemas/common.py)
+  routers/         auth, users, applications, admin, notifications, trade, assignments,
+                   health (thin)
+  services/        auth, otp, user, account, admin*, email, audit, notification,
+                   settings, application, trade, assignment, feedback, uploads,
+                   ai/ (client + jobs), periodic, storage, payments/
   core/            security (hashing, JWT, cookies), deps, errors, logging, rate_limit
-  templates/email/ otp, approved, rejected, password_reset, application_received
+  templates/email/ otp, approved, rejected, changes_requested, notification,
+                   password_reset, application_received
 ```
 
 - Every error response is `{"error": {"code", "message", "fields"}}`.
@@ -125,14 +131,100 @@ registration steps are saved to `/api/applications/me` (one application per busi
 | `POST /me/payments` | pay the registration fee (`Idempotency-Key` header supported) |
 | `POST /me/submit` | needs steps 2-5 complete and a successful payment; assigns `TRX-<year>-<000001>` |
 
-Administrators read the application and its documents at
-`/api/admin/users/{id}/application[/documents/{kind}]`, and can only approve a user whose
-application is `SUBMITTED`.
+Administrators review applications in the queue (`/api/admin/applications`). A decision is
+`approve`, `reject` (with a reason) or `request-changes` (a message plus the documents and
+steps to fix). Request changes sets `CHANGES_REQUESTED`: the applicant edits only those
+parts, re-uploads each requested document and submits again with the same reference and no
+second payment. A rejected application can be reopened the same way. Every decision is kept
+in `application_reviews`; a second decision on the same application gets
+409 `APPLICATION_ALREADY_DECIDED`.
+
+## Trade workflow
+
+Approved, active importers, exporters and C&F agents only (`403 BUSINESS_NOT_VERIFIED`
+otherwise). Anything a user may not see returns 404. Document types, ports and clearance
+stages are sent and returned as the screen labels (`"Commercial Invoice"`); statuses are codes.
+
+| Endpoint | Who | |
+|---|---|---|
+| `GET /api/import-requests/requirements` | public | required documents, ports, fee, which AI services are on |
+| `POST/GET /api/import-requests`, `GET/PATCH /{id}`, `POST /{id}/cancel` | importer | `IR-<year>-<000001>` |
+| `POST/DELETE /api/import-requests/{id}/exporter`, `GET /api/exporters?q=` | importer | link a verified exporter |
+| `GET /api/exporter/import-requests`, `POST .../{id}/confirm|decline` | exporter | summary only, never documents |
+| `POST/GET /api/import-requests/{id}/documents` | importer | PDF/JPG/PNG up to 20 MB; same type again = new version |
+| `GET /api/documents/{id}/versions/{v}/file`, `DELETE /api/documents/{id}` | importer, accepted agent | downloads are audited |
+| `POST /api/import-requests/{id}/submit` | importer | needs every required type; queues verification |
+| `POST /api/documents/{id}/verify` | importer | re-run verification |
+| `POST /api/verifications/{id}/issues/{issue}/corrections/suggest|confirm` | importer | |
+| `POST /api/human-reviews/quote`, `POST /api/human-reviews`, `GET .../{id}`, `POST .../{id}/refresh` | importer | Tradexa charges `human_review_fee_minor` |
+| `GET /api/ai-jobs/{id}`, `POST /api/ai-jobs/{id}/retry` | requester | job status, sanitised errors |
+| `GET /api/cnf-agents` | business | verified, active agents with visible-review ratings |
+| `POST /api/import-requests/{id}/assignment` | importer | authorize an agent (returns the live one if any) |
+| `GET /api/assignments`, `GET /{id}`, `/timeline` | both parties | |
+| `POST /api/assignments/{id}/accept|decline` | agent | documents become readable on accept |
+| `POST /api/assignments/{id}/cancel` | importer | only while awaiting acceptance |
+| `GET /api/assignments/{id}/documents`, `POST .../documents/{doc}/seen` | agent | list only (no files) before acceptance |
+| `POST /api/assignments/{id}/bill-of-entry[/ai-draft]`, `POST .../{version}/finalize`, `GET ...` | agent (importer reads) | versions; one finalized |
+| `POST /api/assignments/{id}/clearance-documents`, `GET .../{doc}/file` | agent (importer reads) | |
+| `POST /api/assignments/{id}/status-updates` | agent | each stage needs its document; gate pass completes |
+| `POST /api/assignments/{id}/review` | importer | once, after completion |
+| `POST/GET /api/complaints` | business | against a request, assignment, review or user |
+
+### AI services
+
+The browser never calls the AI services. The API calls them from background jobs (`ai_jobs`),
+using `DOCUMENT_VERIFICATION_URL`, `HUMAN_REVIEW_URL` and `BILL_OF_ENTRY_URL`, with the key in
+the `AI_API_KEY_HEADER` header. The request and response formats are the ones the frontend
+used before (see the root README). Responses are validated; anything else fails the job with
+`UNSUPPORTED_RESPONSE` and nothing is stored. Stored errors never contain the URL, key or body.
+Jobs left running by a restart are marked `TIMED_OUT` at startup. Five failures of one service
+within 15 minutes notify administrators (once an hour). An empty URL makes the feature answer
+503 `AI_SERVICE_NOT_CONFIGURED`.
+
+Human review: Tradexa charges its own fee (setting `human_review_fee_minor`, default 200 BDT)
+through the payment provider. The service's `fee` and `paymentUrl` are ignored; the API calls
+`/quote` only for a `quoteId`, then `/requests`. The payment links to the review through
+`payments.human_review_request_id`.
+
+## Administrator API
+
+All under `/api/admin`, Administrator role only. Every change is audited.
+
+- `GET /overview?from=&to=`: users, applications, licences, trade, complaints, AI, payments.
+- `GET /applications?tab=&q=`, `GET /applications/{id}`, `POST /applications/{id}/request-changes`,
+  `GET /applications/{id}/documents/{kind}`; `POST /users/{id}/approve|reject`.
+- `GET /users` (filters: status, role, application_status, account_status, q, dates, sort),
+  `GET /users/{id}`, `POST /users/{id}/suspend|reactivate|deactivate` (reason required; not
+  for yourself or other staff). Suspension revokes sessions and blocks login.
+- `GET /trades`, `GET /trades/{id}`, `POST /trades/{id}/notes`,
+  `GET /documents/{id}/versions/{v}/file?reason=` (reason required and audited),
+  `POST /assignments/{id}/cancel`.
+- `GET /complaints[/{id}]`, `POST /complaints/{id}/assign|notes|status`; `GET /reviews`,
+  `POST /reviews/{id}/hide|restore`.
+- `GET /reports/{platform|trade|revenue|reviews|complaints}` and `.../export?format=csv|xlsx`.
+  Test (mock) payments are never counted as revenue. Refunds show as not available.
+- `GET /audit`, `GET /audit/actions`, `GET /audit/export` (CSV, formulas neutralised).
+- `GET /ai/status`, `GET /ai/jobs`.
+- `GET /settings`, `PUT /settings/{key}` (send `expected_updated_at`; 409 `SETTING_CHANGED`
+  if someone else changed it), `GET /system`.
+
+Flags on trades (thresholds are settings): agent hasn't accepted, no clearance update,
+exporter hasn't confirmed, repeated AI failures, open complaint. A background task
+(`PERIODIC_CHECKS_ENABLED`, every `PERIODIC_CHECK_SECONDS`) notifies administrators about
+flags and expiring licences, at most once a day each.
+
+Notifications: `GET /api/notifications`, `GET /api/notifications/unread-count`,
+`POST /api/notifications/{id}/read`, `POST /api/notifications/read-all`, and
+`GET/PUT /api/users/me/notification-preferences` (email on/off per kind).
+Sessions: `GET /api/auth/sessions`, `DELETE /api/auth/sessions/{family_id}`.
+
+Recommended before launch (not built): a password re-prompt before configuration changes,
+and two-factor sign-in for staff accounts.
 
 ## Payments
 
-The registration fee comes from `REGISTRATION_FEE_MINOR` / `REGISTRATION_FEE_CURRENCY`
-(minor units: `100000` = 1,000 BDT), never from the client. Providers implement
+The registration fee comes from the `registration_fee_minor` setting (Admin > Configuration;
+default `REGISTRATION_FEE_MINOR`, minor units: `100000` = 1,000 BDT), never from the client. Providers implement
 `app/services/payments/base.py:PaymentProvider`. Only `PAYMENT_PROVIDER=mock` exists: it
 succeeds immediately, or fails when the request sends `"simulate_failure": true`. The API
 logs `MOCK_PAYMENTS_IN_PRODUCTION` at startup when mock payments are used with `ENV=production`.

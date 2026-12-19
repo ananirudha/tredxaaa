@@ -1,0 +1,9 @@
+Hello {{ name }},
+
+{{ title }}
+{% if body %}
+{{ body }}
+{% endif %}
+{% if app_url %}Open Tradexa to see the details: {{ app_url }}{% endif %}
+
+You can choose which notifications are emailed to you under Settings.

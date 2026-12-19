@@ -2,11 +2,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Header, Response, UploadFile, status
 
+from app.config import get_settings
 from app.core.deps import Client, DbSession, require_roles
 from app.core.errors import AppError
 from app.core.rate_limit import enforce
 from app.core.responses import attachment
-from app.models import DocumentKind, User
+from app.models import DocumentKind, Role, User
 from app.schemas.application import (
     ApplicationOut,
     BusinessIn,
@@ -14,9 +15,11 @@ from app.schemas.application import (
     PayIn,
     PaymentOut,
     PersonalIn,
+    RequirementsOut,
     parse_document_kind,
 )
-from app.services import application_service
+from app.schemas.common import role_display
+from app.services import application_service, settings_service
 
 router = APIRouter(prefix="/applications", tags=["applications"])
 
@@ -31,10 +34,27 @@ def _kind(kind: str) -> DocumentKind:
     return parsed
 
 
+@router.get("/requirements", response_model=RequirementsOut)
+async def requirements(db: DbSession) -> RequirementsOut:
+    """Public: what each account type must upload, the fee and the review time."""
+    values = await settings_service.get_many(
+        db, "registration_required_documents", "registration_fee_minor", "review_sla_hours"
+    )
+    return RequirementsOut(
+        required_documents={
+            role_display(Role(code)): kinds
+            for code, kinds in values["registration_required_documents"].items()
+        },
+        fee_amount=values["registration_fee_minor"],
+        fee_currency=get_settings().REGISTRATION_FEE_CURRENCY,
+        review_sla_hours=values["review_sla_hours"],
+    )
+
+
 @router.get("/me", response_model=ApplicationOut)
 async def get_application(user: Applicant, db: DbSession, client: Client) -> ApplicationOut:
     application = await application_service.get_or_create(db, user, client.ip)
-    return application_service.to_out(application)
+    return await application_service.to_out(db, application)
 
 
 @router.put("/me/personal", response_model=ApplicationOut)
@@ -43,7 +63,7 @@ async def save_personal(
 ) -> ApplicationOut:
     application = await application_service.editable(db, user, client.ip)
     application_service.save_personal(db, user, application, data, client.ip)
-    return application_service.to_out(application)
+    return await application_service.to_out(db, application)
 
 
 @router.put("/me/business", response_model=ApplicationOut)
@@ -52,7 +72,7 @@ async def save_business(
 ) -> ApplicationOut:
     application = await application_service.editable(db, user, client.ip)
     application_service.save_business(db, user, application, data, client.ip)
-    return application_service.to_out(application)
+    return await application_service.to_out(db, application)
 
 
 @router.put("/me/legal", response_model=ApplicationOut)
@@ -61,7 +81,7 @@ async def save_legal(
 ) -> ApplicationOut:
     application = await application_service.editable(db, user, client.ip)
     application_service.save_legal(db, user, application, data, client.ip)
-    return application_service.to_out(application)
+    return await application_service.to_out(db, application)
 
 
 @router.post("/me/documents/{kind}", response_model=ApplicationOut)
@@ -77,7 +97,7 @@ async def upload_document(
     application = await application_service.editable(db, user, client.ip)
     await application_service.upload_document(db, user, application, document_kind, file, client.ip)
     await db.flush()
-    return application_service.to_out(application)
+    return await application_service.to_out(db, application)
 
 
 @router.delete("/me/documents/{kind}", status_code=status.HTTP_204_NO_CONTENT)
@@ -115,4 +135,4 @@ async def pay(
 async def submit(user: Applicant, db: DbSession, client: Client) -> ApplicationOut:
     application = await application_service.editable(db, user, client.ip)
     await application_service.submit(db, user, application, client.ip)
-    return application_service.to_out(application)
+    return await application_service.to_out(db, application)

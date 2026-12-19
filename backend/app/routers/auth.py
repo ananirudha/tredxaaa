@@ -1,3 +1,4 @@
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Response, status
@@ -8,6 +9,7 @@ from app.core.rate_limit import enforce
 from app.core.security import (
     REFRESH_COOKIE,
     clear_refresh_cookie,
+    hash_refresh_token,
     now_utc,
     set_refresh_cookie,
 )
@@ -27,6 +29,7 @@ from app.schemas.auth import (
     VerifyEmailOtpIn,
 )
 from app.schemas.common import MessageOut
+from app.schemas.notification import SessionOut
 from app.schemas.user import UserOut
 from app.services import auth_service, google_auth
 from app.services.auth_service import OtpRequired, Session
@@ -177,3 +180,28 @@ async def change_password(
         db, user, data.current_password, data.new_password, current_refresh=token, client=client
     )
     return UserOut.from_user(user)
+
+
+@router.get("/sessions", response_model=list[SessionOut])
+async def sessions(
+    user: CurrentUser, db: DbSession, token: RefreshCookie = None
+) -> list[SessionOut]:
+    """The caller's signed-in devices (one entry per refresh-token family)."""
+    current_hash = hash_refresh_token(token) if token else None
+    tokens = await auth_service.list_sessions(db, user)
+    started = await auth_service.first_login_times(db, [t.family_id for t in tokens])
+    current_family = None
+    if current_hash:
+        current_family = next((t.family_id for t in tokens if t.token_hash == current_hash), None)
+    return [
+        SessionOut.from_token(t, started.get(t.family_id), t.family_id == current_family)
+        for t in tokens
+    ]
+
+
+@router.delete("/sessions/{family_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_session(
+    family_id: uuid.UUID, user: CurrentUser, db: DbSession, client: Client
+) -> Response:
+    await auth_service.revoke_session(db, user, family_id, client)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

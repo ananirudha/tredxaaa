@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from app.models import BusinessApplication, Payment, PaymentStatus
+from app.models import Payment, PaymentStatus
 
 
 @dataclass(frozen=True)
@@ -12,10 +12,11 @@ class ChargeResult:
 
 
 class PaymentProvider(Protocol):
-    """Collects the registration fee. The amount is already on `payment` (from settings)."""
+    """Collects a fee (registration or human review). The amount is already on `payment`,
+    taken from platform settings, never from the client."""
 
     name: str
 
-    async def charge(self, payment: Payment, application: BusinessApplication) -> ChargeResult:
+    async def charge(self, payment: Payment, subject: object | None = None) -> ChargeResult:
         """Return SUCCEEDED or FAILED, or PENDING for gateways confirmed later by webhook."""
         ...

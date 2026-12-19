@@ -9,6 +9,7 @@ from app.core.rate_limit import enforce
 from app.core.security import clear_refresh_cookie
 from app.models import User
 from app.schemas.common import MessageOut
+from app.schemas.notification import PreferenceOut, PreferencesIn
 from app.schemas.user import (
     DeleteAccountIn,
     EmailChangeConfirmIn,
@@ -18,7 +19,7 @@ from app.schemas.user import (
     UserOut,
     photo_url,
 )
-from app.services import user_service
+from app.services import notification_service, user_service
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -87,3 +88,23 @@ async def delete_account(
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     clear_refresh_cookie(response)
     return response
+
+
+@router.get("/me/notification-preferences", response_model=list[PreferenceOut])
+async def notification_preferences(user: CurrentUser, db: DbSession) -> list[PreferenceOut]:
+    values = await notification_service.preferences(db, user)
+    return [
+        PreferenceOut(kind=k, label=notification_service.KINDS[k].label, email=v)
+        for k, v in values.items()
+    ]
+
+
+@router.put("/me/notification-preferences", response_model=list[PreferenceOut])
+async def set_notification_preferences(
+    data: PreferencesIn, user: CurrentUser, db: DbSession
+) -> list[PreferenceOut]:
+    values = await notification_service.set_preferences(db, user, data.email)
+    return [
+        PreferenceOut(kind=k, label=notification_service.KINDS[k].label, email=v)
+        for k, v in values.items()
+    ]

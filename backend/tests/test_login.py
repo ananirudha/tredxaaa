@@ -2,7 +2,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuditLog, Role, User, VerificationStatus
+from app.models import AccountStatus, AuditLog, Role, User, VerificationStatus
 from tests.conftest import PASSWORD, Mailbox, make_user
 
 
@@ -152,8 +152,23 @@ async def test_staff_skip_status_checks(client: httpx.AsyncClient, db: AsyncSess
 
 
 async def test_inactive_user_cannot_log_in(client: httpx.AsyncClient, db: AsyncSession) -> None:
-    await make_user(db, is_active=False)
-    assert (await post_login(client)).status_code == 401
+    # The right password on a deactivated or suspended account gets a clear message;
+    # a wrong password still gets the generic 401 (no account-status leak).
+    await make_user(db, account_status=AccountStatus.DEACTIVATED)
+    response = await post_login(client)
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_DEACTIVATED"
+    wrong = await client.post(
+        "/api/auth/login", json={"email": "user@example.com", "password": "Wr0ng!Pass"}
+    )
+    assert wrong.status_code == 401
+
+
+async def test_suspended_user_cannot_log_in(client: httpx.AsyncClient, db: AsyncSession) -> None:
+    await make_user(db, account_status=AccountStatus.SUSPENDED)
+    response = await post_login(client)
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_SUSPENDED"
 
 
 async def test_google_only_user_cannot_password_login(

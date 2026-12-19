@@ -323,7 +323,7 @@ def parse_document_kind(value: str) -> DocumentKind | None:
 
 # ---- responses -------------------------------------------------------------------
 
-ApplicationStatusName = Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED"]
+ApplicationStatusName = Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CHANGES_REQUESTED"]
 DocumentKindName = Literal["LICENCE", "TRADE_LICENCE", "ETIN", "BIN"]
 PaymentStatusName = Literal["PENDING", "SUCCEEDED", "FAILED"]
 
@@ -355,10 +355,14 @@ class PaymentOut(BaseModel):
     failure_reason: str | None
     paid_at: datetime | None
     created_at: datetime
+    is_test: bool = False
+    provider: str = ""
 
     @classmethod
     def from_payment(cls, payment: Payment) -> "PaymentOut":
         return cls(
+            is_test=payment.is_test,
+            provider=payment.provider,
             id=payment.id,
             method=PAYMENT_METHOD_TO_DISPLAY[PaymentMethod(payment.method)],
             status=PaymentStatus(payment.status).value,
@@ -368,6 +372,20 @@ class PaymentOut(BaseModel):
             paid_at=payment.paid_at,
             created_at=payment.created_at,
         )
+
+
+class ChangesRequestedOut(BaseModel):
+    message: str
+    documents: list[DocumentKindName]
+    steps: list[int]
+    requested_at: datetime
+
+
+class RequirementsOut(BaseModel):
+    required_documents: dict[str, list[DocumentKindName]]
+    fee_amount: int
+    fee_currency: str
+    review_sla_hours: int
 
 
 class ApplicationOut(BaseModel):
@@ -403,8 +421,12 @@ class ApplicationOut(BaseModel):
     fee_amount: int
     fee_currency: str
     submitted_at: datetime | None
+    resubmitted_at: datetime | None = None
     reviewed_at: datetime | None
     review_note: str | None
+    required_documents: list[DocumentKindName] = Field(default_factory=list)
+    review_sla_hours: int = 24
+    changes_requested: ChangesRequestedOut | None = None
 
     @classmethod
     def build(
@@ -415,6 +437,9 @@ class ApplicationOut(BaseModel):
         can_pay: bool,
         fee_amount: int,
         fee_currency: str,
+        required_documents: list[str] | None = None,
+        review_sla_hours: int = 24,
+        changes_requested: ChangesRequestedOut | None = None,
     ) -> "ApplicationOut":
         latest = max(app.payments, key=lambda p: p.created_at, default=None)
         return cls(
@@ -450,8 +475,12 @@ class ApplicationOut(BaseModel):
             fee_amount=fee_amount,
             fee_currency=fee_currency,
             submitted_at=app.submitted_at,
+            resubmitted_at=app.resubmitted_at,
             reviewed_at=app.reviewed_at,
             review_note=app.review_note,
+            required_documents=required_documents or [],
+            review_sla_hours=review_sla_hours,
+            changes_requested=changes_requested,
         )
 
 

@@ -106,8 +106,16 @@ class PhotoOut(BaseModel):
 class AdminUserOut(UserOut):
     created_at: datetime
     is_active: bool
-    application_status: Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED"] | None = None
+    account_status: Literal["ACTIVE", "SUSPENDED", "DEACTIVATED"] = "ACTIVE"
+    last_login_at: datetime | None = None
+    email_verified: bool = False
+    application_id: uuid.UUID | None = None
+    application_status: (
+        Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CHANGES_REQUESTED"] | None
+    ) = None
     application_reference: str | None = None
+    import_request_count: int = 0
+    assignment_count: int = 0
 
     @classmethod
     def from_user(
@@ -115,16 +123,26 @@ class AdminUserOut(UserOut):
         user: User,
         application_status: ApplicationStatus | None = None,
         application_reference: str | None = None,
+        *,
+        application_id: uuid.UUID | None = None,
+        import_request_count: int = 0,
+        assignment_count: int = 0,
     ) -> "AdminUserOut":
         base = UserOut.from_user(user).model_dump()
         return cls(
             **base,
             created_at=user.created_at,
             is_active=user.is_active,
+            account_status=user.account_status.value,
+            last_login_at=user.last_login_at,
+            email_verified=user.email_verified_at is not None,
+            application_id=application_id,
             application_status=(
                 ApplicationStatus(application_status).value if application_status else None
             ),
             application_reference=application_reference,
+            import_request_count=import_request_count,
+            assignment_count=assignment_count,
         )
 
 
