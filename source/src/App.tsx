@@ -4,6 +4,7 @@ import { DocumentVerification } from "./DocumentVerification";
 import { AssignAgentModal, ImporterClearanceProgress } from "./ImporterClearance";
 import { caseId, getCase, readAssignmentRecord } from "./clearanceStore";
 import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
+import { emailError, personNameError } from "./validation";
 import { authApi, isOtpRequired, usersApi, type Role, type TokenResponse } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
 type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Admin" | "Verification Status";
@@ -421,6 +422,8 @@ function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
 
   const checkEmail = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const problem = emailError(email);
+    if (problem) { setError(problem); return; }
     setBusy(true);
     try {
       const response = await authApi.forgotPassword(email.trim());
@@ -465,8 +468,8 @@ function ForgotPasswordFlow({ onBack }: { onBack: () => void }) {
     <h2>{step === "done" ? "Password reset complete" : "Reset your password"}</h2>
     {step === "email" && <>
       <p>Enter the email address you used to create your account.</p>
-      <form onSubmit={checkEmail}>
-        <label>Business email<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required/></label>
+      <form onSubmit={checkEmail} noValidate>
+        <label>Business email<input type="email" autoComplete="email" placeholder="name@company.com" value={email} onChange={(event) => { setEmail(event.target.value); setError(""); }} required/></label>
         {error && <p className="auth-error" role="alert">{error}</p>}
         <button className="primary auth-submit" type="submit" disabled={busy}>Continue <span>→</span></button>
       </form>
@@ -536,6 +539,8 @@ function AuthPage({ onRegister }: { onRegister: (draft: RegistrationDraft) => vo
   const [googleLoading, setGoogleLoading] = useState(false);
   const [loginError,setLoginError]=useState("");
   const [loginBusy,setLoginBusy]=useState(false);
+  const [registerError, setRegisterError] = useState("");
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   useEffect(() => {
     const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 100 : 2200;
     const timer = window.setTimeout(() => setShowIntro(false), duration);
@@ -543,10 +548,12 @@ function AuthPage({ onRegister }: { onRegister: (draft: RegistrationDraft) => vo
   }, []);
   const submitLogin = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const problem = emailError(loginEmail) || (loginPassword ? "" : "Enter your password.");
+    if (problem) { setLoginError(problem); return; }
     setLoginError("");
     setLoginBusy(true);
     try {
-      const otp = await auth.login(loginEmail, loginPassword, rememberMe);
+      const otp = await auth.login(loginEmail.trim(), loginPassword, rememberMe);
       if (otp) {
         // Approved accounts confirm their first sign-in with an emailed code.
         setOtpEmail(otp.email);
@@ -634,8 +641,8 @@ function AuthPage({ onRegister }: { onRegister: (draft: RegistrationDraft) => vo
         {!forgotPassword && <div className="auth-tabs"><button className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>Log in</button><button className={mode === "register" ? "active" : ""} onClick={() => setMode("register")}>Register</button></div>}
         {forgotPassword ? <ForgotPasswordFlow onBack={() => setForgotPassword(false)}/> : mode === "otp" ? <MockOTPVerification email={otpEmail} rememberMe={rememberMe} onVerified={() => setMode("login")} onBack={()=>setMode("login")}/> : mode === "login" ? <>
           <div className="auth-heading"><span>WELCOME BACK</span><h2>Log in to Tradexa</h2><p>Continue managing your global trade operations.</p></div>
-          <form onSubmit={submitLogin}>
-            <label>Business email<input type="email" placeholder="name@company.com" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} required/></label>
+          <form onSubmit={submitLogin} noValidate>
+            <label>Business email<input type="email" placeholder="name@company.com" autoComplete="email" value={loginEmail} onChange={(event) => { setLoginEmail(event.target.value); setLoginError(""); }} aria-invalid={loginError ? true : undefined} required/></label>
             <PasswordField label="Password" placeholder="Enter your password" autoComplete="current-password" value={loginPassword} onChange={setLoginPassword}/>
             <div className="auth-options"><label><input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)}/>Keep me signed in</label><button type="button" onClick={() => setForgotPassword(true)}>Forgot password?</button></div>
             {loginError && <p className="auth-error" role="alert">{loginError}</p>}
@@ -644,12 +651,20 @@ function AuthPage({ onRegister }: { onRegister: (draft: RegistrationDraft) => vo
           <p className="auth-switch">New to Tradexa? <button onClick={() => setMode("register")}>Create an account</button></p>
         </> : <>
           <div className="auth-heading"><span>GET STARTED</span><h2>Create your Tradexa account</h2><p>Set up your business workspace in a few steps.</p></div>
-          <form onSubmit={(event) => { event.preventDefault(); onRegister({ firstName, lastName, email: registerEmail.trim(), password: registerPassword, role: accountRole }); }}>
-            <div className="form-row"><label>First name<input placeholder="First name" value={firstName} onChange={(event) => setFirstName(event.target.value)} required/></label><label>Last name<input placeholder="Last name" value={lastName} onChange={(event) => setLastName(event.target.value)} required/></label></div>
-            <label>Business email<input type="email" placeholder="name@company.com" value={registerEmail} onChange={(event) => setRegisterEmail(event.target.value)} required/></label>
+          <form noValidate onSubmit={(event) => {
+            event.preventDefault();
+            const problem = personNameError(firstName, "your first name") || personNameError(lastName, "your last name") || emailError(registerEmail)
+              || (registerPassword.length < 8 ? "Your password must be at least 8 characters." : "") || (acceptedTerms ? "" : "Accept the Terms of Service and Privacy Policy to continue.");
+            if (problem) { setRegisterError(problem); return; }
+            setRegisterError("");
+            onRegister({ firstName: firstName.trim(), lastName: lastName.trim(), email: registerEmail.trim(), password: registerPassword, role: accountRole });
+          }}>
+            <div className="form-row"><label>First name<input placeholder="First name" autoComplete="given-name" value={firstName} onChange={(event) => { setFirstName(event.target.value); setRegisterError(""); }} required/></label><label>Last name<input placeholder="Last name" autoComplete="family-name" value={lastName} onChange={(event) => { setLastName(event.target.value); setRegisterError(""); }} required/></label></div>
+            <label>Business email<input type="email" placeholder="name@company.com" autoComplete="email" value={registerEmail} onChange={(event) => { setRegisterEmail(event.target.value); setRegisterError(""); }} required/></label>
             <fieldset className="tx-register-role"><legend>Account type</legend>{(["Importer","Exporter","C&F Agent"] as Role[]).filter(role => role !== "Administrator").map(option => <button type="button" className={accountRole === option ? "selected" : ""} onClick={() => setAccountRole(option)} key={option}>{option}</button>)}</fieldset>
-            <PasswordField label="Password" placeholder="Minimum 8 characters" autoComplete="new-password" value={registerPassword} onChange={setRegisterPassword} minLength={8}/>
-            <label className="terms"><input type="checkbox" required/><span>I agree to the Terms of Service and Privacy Policy.</span></label>
+            <PasswordField label="Password" placeholder="Minimum 8 characters" autoComplete="new-password" value={registerPassword} onChange={(value) => { setRegisterPassword(value); setRegisterError(""); }} minLength={8}/>
+            <label className="terms"><input type="checkbox" checked={acceptedTerms} onChange={(event) => { setAcceptedTerms(event.target.checked); setRegisterError(""); }} required/><span>I agree to the Terms of Service and Privacy Policy.</span></label>
+            {registerError && <p className="auth-error" role="alert">{registerError}</p>}
             <button className="primary auth-submit" type="submit">Create account <span>→</span></button>
           </form>
           <p className="auth-switch">Already have an account? <button onClick={() => setMode("login")}>Log in</button></p>
