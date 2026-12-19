@@ -28,3 +28,29 @@ class OtpPurpose(enum.StrEnum):
 
 SELF_REGISTER_ROLES = frozenset({Role.IMPORTER, Role.EXPORTER, Role.CNF_AGENT})
 STAFF_ROLES = frozenset({Role.ADMINISTRATOR, Role.DEVELOPER})
+
+
+class ApplicationStatus(enum.StrEnum):
+    DRAFT = "DRAFT"
+    SUBMITTED = "SUBMITTED"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+class DocumentKind(enum.StrEnum):
+    LICENCE = "LICENCE"
+    TRADE_LICENCE = "TRADE_LICENCE"
+    ETIN = "ETIN"
+    BIN = "BIN"
+
+
+class PaymentMethod(enum.StrEnum):
+    BKASH = "BKASH"
+    NAGAD = "NAGAD"
+    CARD = "CARD"
+
+
+class PaymentStatus(enum.StrEnum):
+    PENDING = "PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"

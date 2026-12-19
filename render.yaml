@@ -1,0 +1,87 @@
+# Render Blueprint: the Tradexa API (backend/) and its PostgreSQL database.
+# Dashboard -> New -> Blueprint -> pick this repository. Render asks for every "sync: false"
+# value when the blueprint is created. See backend/README.md "Deploying".
+
+databases:
+  - name: tradexa-db
+    plan: free            # free databases expire after 30 days; use a paid plan for real data
+    databaseName: tradexa
+    user: tradexa
+    postgresMajorVersion: "16"
+
+services:
+  - type: web
+    name: tradexa-api
+    runtime: python
+    plan: free            # sleeps after 15 minutes without traffic (first request then takes ~1 min)
+    rootDir: backend
+    buildCommand: pip install uv && uv sync --frozen --no-dev
+    # --no-dev keeps "uv run" from installing the test tools at start-up.
+    startCommand: uv run --no-dev alembic upgrade head && uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /api/health
+    envVars:
+      # Use Render's Python 3.12 (pyproject requires <3.13) and keep the venv self-contained,
+      # because only the service directory survives from build to runtime.
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: UV_PYTHON_DOWNLOADS
+        value: never
+      - key: UV_LINK_MODE
+        value: copy
+      - key: ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: OTP_HMAC_KEY
+        generateValue: true
+      - key: DATABASE_URL     # postgresql://... is converted to postgresql+asyncpg:// by config.py
+        fromDatabase:
+          name: tradexa-db
+          property: connectionString
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "5"
+      # The Vercel site. The browser calls /api on Vercel (rewrite), so this only matters for
+      # direct calls; add more origins comma-separated.
+      - key: FRONTEND_ORIGIN
+        value: https://tredxaaa.vercel.app
+
+      # Email must really send in production (verification codes). Any SMTP provider works,
+      # e.g. Brevo smtp-relay.brevo.com:587, Resend smtp.resend.com:587, Amazon SES.
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_STARTTLS
+        value: "true"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: MAIL_FROM        # e.g. Tradexa <no-reply@your-verified-domain.com>
+        sync: false
+
+      # Uploads go to a PRIVATE S3-compatible bucket (Render's disk is wiped on every deploy).
+      # The API refuses to start with STORAGE_BACKEND=s3 and these empty.
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_ENDPOINT_URL  # Supabase: https://<project>.supabase.co/storage/v1/s3, R2: https://<account>.r2.cloudflarestorage.com
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_REGION        # Supabase: the project region, e.g. ap-southeast-1; R2: auto
+        sync: false
+
+      - key: GOOGLE_CLIENT_ID # empty = Google sign-in off
+        sync: false
+      - key: PAYMENT_PROVIDER # mock only for now; the API logs a loud warning in production
+        value: mock
+      - key: SEED_ADMIN_EMAIL
+        sync: false
+      - key: SEED_ADMIN_PASSWORD
+        sync: false

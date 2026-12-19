@@ -5,7 +5,7 @@ import { AssignAgentModal, ImporterClearanceProgress } from "./ImporterClearance
 import { caseId, getCase, readAssignmentRecord } from "./clearanceStore";
 import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
 import { emailError, personNameError } from "./validation";
-import { authApi, isOtpRequired, usersApi, type Role, type TokenResponse } from "./api";
+import { applicationsApi, authApi, isOtpRequired, usersApi, type ApplicationStatus, type Role, type TokenResponse } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
 type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Admin" | "Verification Status";
 
@@ -766,19 +766,45 @@ function ProfileSettings() {
   </>;
 }
 
+function isBusinessRole(role: Role): role is BusinessRole {
+  return role === "Importer" || role === "Exporter" || role === "C&F Agent";
+}
+
 export default function App() {
   const auth = useAuth();
   const [registration, setRegistration] = useState<RegistrationDraft | null>(null);
   const [page, setPage] = useState<Page>("Overview");
   const [menu, setMenu] = useState(false);
   const [viewAs, setViewAs] = useState<Role>("Developer");
+  // For a business account awaiting review: is its registration still a draft? (null = checking)
+  const [applicationStatus, setApplicationStatus] = useState<{ userId: string; status: ApplicationStatus | "UNAVAILABLE" } | null>(null);
+  const reviewUser = auth.user && auth.user.verification_status === "PENDING_VERIFICATION" && isBusinessRole(auth.user.role) ? auth.user : null;
+  useEffect(() => {
+    if (!reviewUser || registration) return;
+    let cancelled = false;
+    applicationsApi.me()
+      .then((application) => { if (!cancelled) setApplicationStatus({ userId: reviewUser.id, status: application.status }); })
+      .catch(() => { if (!cancelled) setApplicationStatus({ userId: reviewUser.id, status: "UNAVAILABLE" }); });
+    return () => { cancelled = true; };
+  }, [reviewUser?.id, registration]); // eslint-disable-line react-hooks/exhaustive-deps
+  const finishRegistration = (userId?: string) => {
+    setRegistration(null);
+    if (userId) setApplicationStatus({ userId, status: "SUBMITTED" });
+    setPage("Overview");
+  };
   const publicPage = window.location.pathname === "/about" ? "about" : window.location.pathname === "/contact" ? "contact" : null;
   if (publicPage) return <PublicInfoPage page={publicPage}/>;
-  if (registration) return <RegistrationFlow initialRole={registration.role as BusinessRole} draft={registration} onComplete={() => { setRegistration(null); setPage("Overview"); }}/>;
+  if (registration) return <RegistrationFlow initialRole={registration.role as BusinessRole} draft={registration} onComplete={() => finishRegistration(auth.user?.id)}/>;
   if (auth.restoring) return null;
   const user = auth.user;
   if (!user) return <AuthPage onRegister={(draft) => setRegistration(draft)}/>;
   if (user.must_change_password) return <ChangePassword onComplete={()=>{setPage("Overview");}}/>;
+  if (reviewUser) {
+    const known = applicationStatus?.userId === user.id ? applicationStatus.status : null;
+    if (known === null) return null;
+    // Registration not finished yet: resume it instead of showing the review lock.
+    if (known === "DRAFT") return <RegistrationFlow resume initialRole={user.role as BusinessRole} draft={{ firstName: user.first_name, lastName: user.last_name, email: user.email, password: "", role: user.role }} onComplete={() => finishRegistration(user.id)}/>;
+  }
   // Developers can preview the other workspaces; this only changes what the UI shows, not API permissions.
   const isDeveloper = user.role === "Developer";
   const role = isDeveloper ? viewAs : user.role;

@@ -90,12 +90,14 @@ app/
   main.py          app factory: middleware, routers under /api
   config.py        settings from .env (fails fast on missing or short secrets)
   db.py            async engine, one transaction per request, after-commit hooks
-  models/          users, refresh_tokens, email_otps, audit_logs
+  models/          users, refresh_tokens, email_otps, audit_logs,
+                   business_applications, application_documents, payments
   schemas/         request/response models; role code <-> display string mapping
-  routers/         auth, users, admin, health (thin)
-  services/        auth, otp, user, admin, email, audit, google_auth
+  routers/         auth, users, applications, admin, health (thin)
+  services/        auth, otp, user, admin, email, audit, google_auth, application,
+                   storage (local disk or S3), payments/ (provider interface + mock)
   core/            security (hashing, JWT, cookies), deps, errors, logging, rate_limit
-  templates/email/ otp, approved, rejected, password_reset (HTML + text)
+  templates/email/ otp, approved, rejected, password_reset, application_received
 ```
 
 - Every error response is `{"error": {"code", "message", "fields"}}`.
@@ -109,3 +111,92 @@ app/
   `RATE_LIMIT_STORAGE_URI` to a shared store such as Redis.
 - Behind a reverse proxy, keep `--proxy-headers` (as the Dockerfile does) so client IPs used
   for rate limits and audit logs are real.
+
+## Business registration
+
+After email verification the account exists with status `PENDING_VERIFICATION`. The
+registration steps are saved to `/api/applications/me` (one application per business user):
+
+| Endpoint | |
+|---|---|
+| `GET /me` | the application; creates a prefilled `DRAFT` on first call |
+| `PUT /me/personal`, `/me/business`, `/me/legal` | save a step (only while `DRAFT`) |
+| `POST/GET/DELETE /me/documents/{LICENCE,TRADE_LICENCE,ETIN,BIN}` | PDF/JPG/PNG, max 10 MB, checked by magic bytes |
+| `POST /me/payments` | pay the registration fee (`Idempotency-Key` header supported) |
+| `POST /me/submit` | needs steps 2-5 complete and a successful payment; assigns `TRX-<year>-<000001>` |
+
+Administrators read the application and its documents at
+`/api/admin/users/{id}/application[/documents/{kind}]`, and can only approve a user whose
+application is `SUBMITTED`.
+
+## Payments
+
+The registration fee comes from `REGISTRATION_FEE_MINOR` / `REGISTRATION_FEE_CURRENCY`
+(minor units: `100000` = 1,000 BDT), never from the client. Providers implement
+`app/services/payments/base.py:PaymentProvider`. Only `PAYMENT_PROVIDER=mock` exists: it
+succeeds immediately, or fails when the request sends `"simulate_failure": true`. The API
+logs `MOCK_PAYMENTS_IN_PRODUCTION` at startup when mock payments are used with `ENV=production`.
+
+### TODO: adding SSLCommerz (bKash, Nagad and cards in Bangladesh)
+
+Real collection needs an SSLCommerz merchant account (sandbox credentials are free).
+
+1. Settings: `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_SANDBOX`, and add
+   `"sslcommerz"` to `PAYMENT_PROVIDER`.
+2. `app/services/payments/sslcommerz.py`: `charge()` calls the session API
+   (`/gwprocess/v4/api.php`) with `tran_id = payment.id`, the amount from the payment row and
+   `ipn_url`, `success_url`, `fail_url`, `cancel_url`; it returns `PENDING` with the session
+   id as `provider_ref`. Return the `GatewayPageURL` to the frontend, which redirects to it.
+3. Register it in `app/services/payments/__init__.py:get_provider` (marked TODO).
+4. Add `POST /api/payments/sslcommerz/ipn`. Never trust the IPN body: call the validation
+   API (`/validator/api/validationserverAPI.php?val_id=...`) server-side, check that
+   `status` is `VALID`/`VALIDATED`, `tran_id` matches a `PENDING` payment, and amount and
+   currency equal the stored values. Only then set `SUCCEEDED`, `paid_at` and audit it.
+   Make it idempotent (a repeated IPN for a settled payment is a no-op).
+5. The success/fail redirect pages only show status; they never mark a payment paid.
+
+## Deploying (Render + Vercel)
+
+The frontend stays on Vercel; the API and database run on Render. Vercel rewrites `/api/*`
+to Render, so the browser only ever talks to `https://tredxaaa.vercel.app`: requests are
+same-origin, no CORS is involved, and the httpOnly refresh cookie (`Secure` in production,
+`SameSite=Lax`, `Path=/api/auth`) is a normal first-party cookie. This is also what fixes
+"The request failed. Please try again." on the live site: until now `/api` went to Vercel,
+which has no API and answered with its own 404/405 page.
+
+1. **Storage bucket.** Create a *private* bucket and S3 credentials:
+   - Supabase: Storage -> New bucket (Public off) -> Project Settings -> Storage -> S3
+     connection -> New access key. Endpoint `https://<project>.supabase.co/storage/v1/s3`,
+     region = the project region.
+   - or Cloudflare R2: create a bucket, then an R2 API token with Object Read & Write.
+     Endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto`.
+2. **SMTP.** Production mail must really send (verification codes, "Application received").
+   Use any provider's SMTP credentials (Brevo, Resend, Amazon SES, ...) with a verified sender
+   domain for `MAIL_FROM`.
+3. **Render.** Dashboard -> New -> Blueprint -> this repository. `render.yaml` creates the
+   `tradexa-db` Postgres 16 database and the `tradexa-api` web service (root `backend/`,
+   migrations run on every start, health check `/api/health`). Fill in the values Render asks
+   for: SMTP, S3, `MAIL_FROM`, `GOOGLE_CLIENT_ID` (optional) and `SEED_ADMIN_*`.
+   `JWT_SECRET` and `OTP_HMAC_KEY` are generated. The API refuses to start without the S3
+   values (it would otherwise lose uploads on every deploy).
+4. **Seed the administrator once.** From the service's Shell tab:
+   `uv run --no-dev python -m scripts.seed`. Render's Shell needs a paid instance; on the free
+   plan run it from your machine against the database's *External* connection string:
+   `cd backend && DATABASE_URL='postgresql://...external...' SEED_ADMIN_EMAIL=... SEED_ADMIN_PASSWORD=... uv run python -m scripts.seed`.
+5. **Vercel.** Put the Render URL into `source/vercel.json`
+   (`https://<your-service>.onrender.com/api/:path*`), commit and redeploy. The Vercel project
+   root must be `source`. Leave `VITE_API_BASE_URL` unset (same origin).
+6. Check `https://tredxaaa.vercel.app/api/health` returns `{"status":"ok","db":"ok",...}`,
+   then register an account end to end.
+
+Free-tier caveats: the Render web service sleeps after 15 minutes without traffic, so the
+first request afterwards takes about a minute (the frontend may show a network error once;
+retry). Render's free PostgreSQL expires after 30 days. Payments use the mock provider until
+SSLCommerz is added (see "Payments").
+
+Client IPs (rate limits, audit logs): Uvicorn runs with `--proxy-headers
+--forwarded-allow-ips='*'`, which is safe only because the container is reachable solely
+through Render's proxy. Uvicorn then uses the left-most `X-Forwarded-For` entry. Vercel
+overwrites that header with the real client address, so requests through the site are
+attributed correctly; someone calling the `onrender.com` URL directly could forge it and
+dodge the per-IP limits (per-email and per-user limits still apply).

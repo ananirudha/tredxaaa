@@ -1,4 +1,5 @@
-// Client for the Tradexa API (/api, proxied to the backend by Vite in development).
+// Client for the Tradexa API (/api, proxied to the backend by Vite in development and by a
+// Vercel rewrite in production, so the browser always talks to its own origin).
 //
 // The access token lives only in memory. The refresh token is an httpOnly cookie the
 // browser sends to /api/auth/*. A request that gets 401 refreshes once and retries.
@@ -23,7 +24,13 @@ export type ApiUser = {
 export type TokenResponse = { access_token: string; token_type: "bearer"; expires_in: number; user: ApiUser };
 export type OtpRequiredResponse = { otp_required: true; email: string };
 export type LoginResponse = TokenResponse | OtpRequiredResponse;
-export type AdminUser = ApiUser & { created_at: string; is_active: boolean };
+export type ApplicationStatus = "DRAFT" | "SUBMITTED" | "APPROVED" | "REJECTED";
+export type AdminUser = ApiUser & {
+  created_at: string;
+  is_active: boolean;
+  application_status: ApplicationStatus | null;
+  application_reference: string | null;
+};
 export type AdminUserPage = { items: AdminUser[]; total: number; page: number; size: number };
 
 export class ApiError extends Error {
@@ -39,6 +46,79 @@ export class ApiError extends Error {
     this.fields = fields;
   }
 }
+
+export type DocumentKind = "LICENCE" | "TRADE_LICENCE" | "ETIN" | "BIN";
+export type PaymentMethod = "bKash" | "Nagad" | "Debit/Credit card";
+export type ApplicationDocument = { kind: DocumentKind; filename: string; size: number; content_type: string; uploaded_at: string };
+export type ApplicationPayment = {
+  id: string;
+  method: PaymentMethod;
+  status: "PENDING" | "SUCCEEDED" | "FAILED";
+  /** Minor units (poisha): 100000 = ৳1,000. */
+  amount: number;
+  currency: string;
+  failure_reason: string | null;
+  paid_at: string | null;
+  created_at: string;
+};
+export type Application = {
+  id: string;
+  reference: string | null;
+  status: ApplicationStatus;
+  account_type: Role;
+  contact_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  designation: string | null;
+  company_name: string | null;
+  business_type: string | null;
+  address: string | null;
+  district: string | null;
+  city: string | null;
+  country: string | null;
+  business_phone: string | null;
+  website: string | null;
+  licence_number: string | null;
+  licence_registration_date: string | null;
+  licence_issue_date: string | null;
+  licence_expiry_date: string | null;
+  issuing_authority: string | null;
+  customs_station: string | null;
+  trade_licence_number: string | null;
+  etin_number: string | null;
+  bin_vat_number: string | null;
+  documents: ApplicationDocument[];
+  /** The latest payment attempt. */
+  payment: ApplicationPayment | null;
+  /** Steps 2–5 whose saved values pass validation. */
+  completed_steps: number[];
+  can_pay: boolean;
+  fee_amount: number;
+  fee_currency: string;
+  submitted_at: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+};
+export type AdminApplication = Application & {
+  user_id: string;
+  reviewed_by: string | null;
+  payments: ApplicationPayment[];
+  created_at: string;
+  updated_at: string;
+};
+export type PersonalStep = { contact_name: string; contact_email: string; contact_phone: string; designation: string };
+export type BusinessStep = {
+  company_name: string; business_type: string; address: string; district: string; city: string; country: string;
+  business_phone?: string | null; website?: string | null;
+};
+export type LegalStep = {
+  licence_number: string; licence_registration_date?: string | null; licence_expiry_date?: string | null;
+  licence_issue_date?: string | null; issuing_authority?: string | null; customs_station?: string | null;
+  trade_licence_number: string; etin_number: string; bin_vat_number?: string | null;
+};
+
+/** Empty = same origin (Vite proxy locally, Vercel rewrite in production). */
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
 const NETWORK_ERROR = "Can't reach the Tradexa server. Check your connection and try again.";
 
@@ -72,7 +152,7 @@ async function parseError(response: Response): Promise<ApiError> {
 
 async function send(path: string, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(path, { credentials: "include", ...init });
+    return await fetch(path.startsWith("/") ? `${API_BASE}${path}` : path, { credentials: "include", ...init });
   } catch {
     throw new ApiError(0, "NETWORK_ERROR", NETWORK_ERROR);
   }
@@ -107,10 +187,10 @@ export function refreshSession(): Promise<TokenResponse | null> {
   return shared;
 }
 
-type FetchOptions = { method?: string; body?: unknown; auth?: boolean };
+type FetchOptions = { method?: string; body?: unknown; auth?: boolean; headers?: Record<string, string> };
 
-async function request(path: string, { method = "GET", body, auth = true }: FetchOptions, retry = true): Promise<Response> {
-  const headers: Record<string, string> = {};
+async function request(path: string, { method = "GET", body, auth = true, headers: extraHeaders }: FetchOptions, retry = true): Promise<Response> {
+  const headers: Record<string, string> = { ...extraHeaders };
   let payload: BodyInit | undefined;
   if (body instanceof FormData) payload = body;
   else if (body !== undefined) {
@@ -124,7 +204,7 @@ async function request(path: string, { method = "GET", body, auth = true }: Fetc
   if (response.status === 401 && auth && retry) {
     // Only retry requests that carried a token (an expired one); a login 401 is final.
     const session = sentToken ? await refreshSession() : null;
-    if (session) return request(path, { method, body, auth }, false);
+    if (session) return request(path, { method, body, auth, headers: extraHeaders }, false);
   }
   if (!response.ok) throw await parseError(response);
   return response;
@@ -140,6 +220,18 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
 export async function apiFetchObjectUrl(path: string): Promise<string> {
   const response = await request(path, {});
   return URL.createObjectURL(await response.blob());
+}
+
+/** Fetch an authenticated file (documents) as a Blob. */
+export async function apiFetchBlob(path: string): Promise<Blob> {
+  const response = await request(path, {});
+  return await response.blob();
+}
+
+export function newIdempotencyKey(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
 // ---- endpoints -------------------------------------------------------------
@@ -183,6 +275,29 @@ export const adminApi = {
     Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); });
     return apiFetch<AdminUserPage>(`/api/admin/users?${query}`);
   },
+  application: (id: string) => apiFetch<AdminApplication>(`/api/admin/users/${id}/application`),
+  document: (id: string, kind: DocumentKind) => apiFetchBlob(`/api/admin/users/${id}/application/documents/${kind}`),
   approve: (id: string) => apiFetch<AdminUser>(`/api/admin/users/${id}/approve`, { method: "POST" }),
   reject: (id: string, reason: string) => apiFetch<AdminUser>(`/api/admin/users/${id}/reject`, { method: "POST", body: { reason } }),
+};
+
+export const applicationsApi = {
+  me: () => apiFetch<Application>("/api/applications/me"),
+  savePersonal: (body: PersonalStep) => apiFetch<Application>("/api/applications/me/personal", { method: "PUT", body }),
+  saveBusiness: (body: BusinessStep) => apiFetch<Application>("/api/applications/me/business", { method: "PUT", body }),
+  saveLegal: (body: LegalStep) => apiFetch<Application>("/api/applications/me/legal", { method: "PUT", body }),
+  uploadDocument: (kind: DocumentKind, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return apiFetch<Application>(`/api/applications/me/documents/${kind}`, { method: "POST", body: form });
+  },
+  deleteDocument: (kind: DocumentKind) => apiFetch<void>(`/api/applications/me/documents/${kind}`, { method: "DELETE" }),
+  /** Pass the same idempotencyKey to retry one payment attempt safely. */
+  pay: (method: PaymentMethod, simulateFailure = false, idempotencyKey: string = newIdempotencyKey()) =>
+    apiFetch<ApplicationPayment>("/api/applications/me/payments", {
+      method: "POST",
+      body: simulateFailure ? { method, simulate_failure: true } : { method },
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
+  submit: () => apiFetch<Application>("/api/applications/me/submit", { method: "POST" }),
 };

@@ -17,14 +17,24 @@ from app.core.logging import (
 )
 from app.core.rate_limit import limiter
 from app.db import engine
-from app.routers import admin, auth, health, users
+from app.routers import admin, applications, auth, health, users
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    structlog.get_logger(__name__).info("startup", env=settings.ENV)
+    log = structlog.get_logger(__name__)
+    if settings.STORAGE_BACKEND == "local":
+        settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    log.info("startup", env=settings.ENV, storage=settings.STORAGE_BACKEND)
+    if settings.is_production and settings.PAYMENT_PROVIDER == "mock":
+        log.warning(
+            "MOCK_PAYMENTS_IN_PRODUCTION",
+            message=(
+                "PAYMENT_PROVIDER=mock: registration payments succeed without collecting money. "
+                "Configure a real provider before accepting real applications."
+            ),
+        )
     yield
     await engine.dispose()
 
@@ -45,19 +55,32 @@ def create_app() -> FastAPI:
     app.state.limiter = limiter
     register_exception_handlers(app)
 
-    for router in (health.router, auth.router, users.router, admin.router):
+    for router in (
+        health.router,
+        auth.router,
+        users.router,
+        applications.router,
+        admin.router,
+    ):
         app.include_router(router, prefix="/api")
 
     # Added last = runs first: request id wraps everything, so even 413s carry an id.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[settings.FRONTEND_ORIGIN],
+        allow_origins=settings.frontend_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Idempotency-Key"],
         expose_headers=["X-Request-ID"],
     )
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.MAX_BODY_BYTES)
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_bytes=settings.MAX_BODY_BYTES,
+        # Document uploads: the file limit plus room for the multipart envelope.
+        overrides=[
+            ("POST", "/api/applications/me/documents/", settings.MAX_DOCUMENT_BYTES + 64 * 1024)
+        ],
+    )
     app.add_middleware(SecurityHeadersMiddleware, hsts=settings.is_production)
     app.add_middleware(RequestContextMiddleware)
     return app
