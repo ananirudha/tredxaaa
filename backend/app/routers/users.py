@@ -2,7 +2,6 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, File, Response, UploadFile, status
-from fastapi.responses import FileResponse
 
 from app.core.deps import Client, CurrentUser, DbSession
 from app.core.errors import AppError
@@ -68,15 +67,15 @@ async def upload_photo(
     return PhotoOut(photo_url=url)
 
 
-@router.get("/{user_id}/photo", response_class=FileResponse)
-async def get_photo(user_id: uuid.UUID, _: CurrentUser, db: DbSession) -> FileResponse:
+@router.get("/{user_id}/photo", response_class=Response)
+async def get_photo(user_id: uuid.UUID, _: CurrentUser, db: DbSession) -> Response:
     owner = await db.get(User, user_id)
-    path = user_service.photo_file(owner) if owner is not None and owner.is_active else None
-    if path is None:
+    photo = await user_service.read_photo(owner) if owner is not None and owner.is_active else None
+    if photo is None:
         raise AppError(404, "NOT_FOUND", "No profile photo.")
-    media_type = user_service.PHOTO_MEDIA_TYPES[path.suffix.lstrip(".")]
-    return FileResponse(
-        path, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"}
+    data, media_type = photo
+    return Response(
+        data, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"}
     )
 
 

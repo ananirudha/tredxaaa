@@ -1,6 +1,7 @@
 import re
 import uuid
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
@@ -16,7 +17,7 @@ def photo_url(user: User) -> str | None:
     if not user.photo_path:
         return None
     # The file name changes on every upload, so it doubles as a cache-buster.
-    return f"/api/users/{user.id}/photo?v={user.photo_path.split('.')[0][:12]}"
+    return f"/api/users/{user.id}/photo?v={PurePosixPath(user.photo_path).stem[:12]}"
 
 
 class UserOut(BaseModel):

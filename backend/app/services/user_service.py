@@ -1,9 +1,7 @@
 """Profile, email change, profile photo and account deactivation."""
 
 import secrets
-from pathlib import Path
 
-import anyio
 import structlog
 from fastapi import UploadFile
 from sqlalchemy import func, or_, select
@@ -17,6 +15,7 @@ from app.models import OtpPurpose, User, VerificationStatus
 from app.schemas.common import role_from_display
 from app.schemas.user import AdminListQuery, ProfileUpdateIn
 from app.services import audit_service, otp_service
+from app.services.storage import StorageError, StorageNotFound, get_storage
 
 log = structlog.get_logger(__name__)
 
@@ -138,53 +137,52 @@ def _detect_photo_type(head: bytes) -> str | None:
     return None
 
 
-def photo_file(user: User) -> Path | None:
+PHOTO_PREFIX = "photos/"
+
+
+async def read_photo(user: User) -> tuple[bytes, str] | None:
+    """The photo's bytes and media type, or None. Older rows hold a bare file name."""
     if not user.photo_path:
         return None
-    root = get_settings().UPLOAD_DIR.resolve()
-    path = (root / user.photo_path).resolve()
-    if path.parent != root or not path.is_file():
+    media_type = PHOTO_MEDIA_TYPES.get(user.photo_path.rsplit(".", 1)[-1])
+    if media_type is None:
         return None
-    return path
+    try:
+        data = await get_storage().get(user.photo_path)
+    except (StorageNotFound, StorageError):
+        return None
+    return data, media_type
 
 
 async def save_photo(db: AsyncSession, user: User, upload: UploadFile, ip: str | None) -> None:
-    settings = get_settings()
-    limit = settings.MAX_PHOTO_BYTES
+    limit = get_settings().MAX_PHOTO_BYTES
     head = await upload.read(16)
     kind = _detect_photo_type(head)
     if kind is None:
         message = "Choose a JPG, PNG or WebP image."
         raise AppError(415, "UNSUPPORTED_PHOTO_TYPE", message, {"file": message})
 
-    root = settings.UPLOAD_DIR
-    root.mkdir(parents=True, exist_ok=True)
-    name = f"{secrets.token_hex(16)}.{kind}"
-    target = anyio.Path(root / name)
-    size = len(head)
-    try:
-        async with await anyio.open_file(target, "wb") as out:
-            await out.write(head)
-            while chunk := await upload.read(_CHUNK):
-                size += len(chunk)
-                if size > limit:
-                    message = "The profile photo must be smaller than 1 MB."
-                    raise AppError(413, "PHOTO_TOO_LARGE", message, {"file": message})
-                await out.write(chunk)
-    except BaseException:
-        await target.unlink(missing_ok=True)
-        raise
+    data = bytearray(head)
+    while chunk := await upload.read(_CHUNK):
+        data += chunk
+        if len(data) > limit:
+            message = "The profile photo must be smaller than 1 MB."
+            raise AppError(413, "PHOTO_TOO_LARGE", message, {"file": message})
 
-    old = photo_file(user)
-    user.photo_path = name
+    storage = get_storage()
+    key = f"{PHOTO_PREFIX}{secrets.token_hex(16)}.{kind}"
+    await storage.put(key, bytes(data), PHOTO_MEDIA_TYPES[kind])
+
+    old = user.photo_path
+    user.photo_path = key
     audit_service.record(db, "user.photo_updated", actor_id=user.id, target_user_id=user.id, ip=ip)
 
     async def remove_new() -> None:
-        await target.unlink(missing_ok=True)
+        await storage.delete(key)
 
     async def remove_old() -> None:
-        if old is not None:
-            await anyio.Path(old).unlink(missing_ok=True)
+        if old:
+            await storage.delete(old)
 
     on_rollback(db, remove_new)
     after_commit(db, remove_old)

@@ -20,6 +20,7 @@ dependencies = [
     "slowapi>=0.1.9",
     "structlog>=24.4",
     "python-multipart>=0.0.18",
+    "boto3>=1.35",
 ]
 
 [dependency-groups]
@@ -31,6 +32,7 @@ dev = [
     "mypy>=1.13",
     "pre-commit>=4.0",
     "types-requests",
+    "types-boto3[s3]>=1.35",
 ]
 
 [tool.ruff]

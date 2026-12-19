@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     LOGIN_MAX_FAILURES: int = 5
     LOGIN_LOCK_MINUTES: int = 15
 
+    # Comma-separated list of browser origins allowed by CORS (local dev, Vercel, ...).
     FRONTEND_ORIGIN: str = "http://localhost:8443"
 
     SMTP_HOST: str = "localhost"
@@ -56,6 +57,23 @@ class Settings(BaseSettings):
     UPLOAD_DIR: Path = BACKEND_DIR / "uploads"
     MAX_PHOTO_BYTES: int = 1024 * 1024
     MAX_BODY_BYTES: int = 2 * 1024 * 1024
+    # Registration documents; matches MAX_DOCUMENT_BYTES in source/src/validation.ts.
+    MAX_DOCUMENT_BYTES: int = 10 * 1024 * 1024
+
+    # Where uploaded files live. "local" writes under UPLOAD_DIR (dev/tests); "s3" uses any
+    # S3-compatible private bucket (AWS S3, Cloudflare R2, Supabase Storage).
+    STORAGE_BACKEND: Literal["local", "s3"] = "local"
+    ALLOW_LOCAL_STORAGE_IN_PRODUCTION: bool = False
+    S3_ENDPOINT_URL: str | None = None
+    S3_BUCKET: str | None = None
+    S3_ACCESS_KEY_ID: str | None = None
+    S3_SECRET_ACCESS_KEY: SecretStr | None = None
+    S3_REGION: str | None = None
+
+    # Registration fee, always taken from here and never from the client.
+    PAYMENT_PROVIDER: Literal["mock"] = "mock"
+    REGISTRATION_FEE_MINOR: int = 100_000  # poisha: 1,000 BDT
+    REGISTRATION_FEE_CURRENCY: str = "BDT"
 
     RATE_LIMIT_ENABLED: bool = True
     # Use a shared store (for example redis://redis:6379) when running several API workers.
@@ -74,6 +92,37 @@ class Settings(BaseSettings):
         if len(value.get_secret_value().encode()) < MIN_SECRET_BYTES:
             raise ValueError(f"must be at least {MIN_SECRET_BYTES} bytes long")
         return value
+
+    @field_validator("DATABASE_URL", "TEST_DATABASE_URL")
+    @classmethod
+    def _async_driver(cls, value: str) -> str:
+        """Hosting providers (Render, Heroku) hand out postgres:// URLs; use asyncpg."""
+        for prefix in ("postgres://", "postgresql://"):
+            if value.startswith(prefix):
+                value = "postgresql+asyncpg://" + value[len(prefix) :]
+        # asyncpg calls libpq's sslmode "ssl".
+        return value.replace("?sslmode=", "?ssl=").replace("&sslmode=", "&ssl=")
+
+    @model_validator(mode="after")
+    def _storage_configured(self) -> "Settings":
+        if self.STORAGE_BACKEND == "s3":
+            missing = [
+                name
+                for name in ("S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
+                if not getattr(self, name)
+            ]
+            if missing:
+                raise ValueError(f"STORAGE_BACKEND=s3 needs {', '.join(missing)}")
+        elif self.is_production and not self.ALLOW_LOCAL_STORAGE_IN_PRODUCTION:
+            raise ValueError(
+                "STORAGE_BACKEND=local loses files on every redeploy. Configure S3_* and set "
+                "STORAGE_BACKEND=s3, or set ALLOW_LOCAL_STORAGE_IN_PRODUCTION=true."
+            )
+        return self
+
+    @property
+    def frontend_origins(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.FRONTEND_ORIGIN.split(",") if o.strip()]
 
     @property
     def is_production(self) -> bool:

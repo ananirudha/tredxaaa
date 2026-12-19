@@ -23,8 +23,10 @@ from app.routers import admin, auth, health, users
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    structlog.get_logger(__name__).info("startup", env=settings.ENV)
+    log = structlog.get_logger(__name__)
+    if settings.STORAGE_BACKEND == "local":
+        settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    log.info("startup", env=settings.ENV, storage=settings.STORAGE_BACKEND)
     yield
     await engine.dispose()
 
@@ -51,10 +53,10 @@ def create_app() -> FastAPI:
     # Added last = runs first: request id wraps everything, so even 413s carry an id.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[settings.FRONTEND_ORIGIN],
+        allow_origins=settings.frontend_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Idempotency-Key"],
         expose_headers=["X-Request-ID"],
     )
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.MAX_BODY_BYTES)
