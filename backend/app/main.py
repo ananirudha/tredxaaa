@@ -17,7 +17,7 @@ from app.core.logging import (
 )
 from app.core.rate_limit import limiter
 from app.db import engine
-from app.routers import admin, auth, health, users
+from app.routers import admin, applications, auth, health, users
 
 
 @asynccontextmanager
@@ -47,7 +47,13 @@ def create_app() -> FastAPI:
     app.state.limiter = limiter
     register_exception_handlers(app)
 
-    for router in (health.router, auth.router, users.router, admin.router):
+    for router in (
+        health.router,
+        auth.router,
+        users.router,
+        applications.router,
+        admin.router,
+    ):
         app.include_router(router, prefix="/api")
 
     # Added last = runs first: request id wraps everything, so even 413s carry an id.
@@ -59,7 +65,14 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Idempotency-Key"],
         expose_headers=["X-Request-ID"],
     )
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.MAX_BODY_BYTES)
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_bytes=settings.MAX_BODY_BYTES,
+        # Document uploads: the file limit plus room for the multipart envelope.
+        overrides=[
+            ("POST", "/api/applications/me/documents/", settings.MAX_DOCUMENT_BYTES + 64 * 1024)
+        ],
+    )
     app.add_middleware(SecurityHeadersMiddleware, hsts=settings.is_production)
     app.add_middleware(RequestContextMiddleware)
     return app

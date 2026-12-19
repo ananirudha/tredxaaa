@@ -1,0 +1,7 @@
+Hello {{ name }},
+
+Thank you for registering with Tradexa. We have received your business application and registration payment.
+
+Your application reference is {{ reference }}. Please quote it if you contact us.
+
+Our verification team will review your business information and documents. The review takes up to 24 hours, and we'll email you as soon as it is complete.

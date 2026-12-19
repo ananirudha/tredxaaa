@@ -140,11 +140,28 @@ class _BodyTooLarge(Exception):
 
 
 class BodySizeLimitMiddleware:
-    """Rejects bodies over max_bytes, by Content-Length up front or while streaming."""
+    """Rejects bodies over max_bytes, by Content-Length up front or while streaming.
 
-    def __init__(self, app: ASGIApp, *, max_bytes: int) -> None:
+    overrides: (method, path prefix, max bytes) for routes that accept larger bodies.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_bytes: int,
+        overrides: list[tuple[str, str, int]] | None = None,
+    ) -> None:
         self.app = app
         self.max_bytes = max_bytes
+        self.overrides = overrides or []
+
+    def _limit(self, scope: Scope) -> int:
+        method, path = scope.get("method", ""), scope.get("path", "")
+        for override_method, prefix, limit in self.overrides:
+            if method == override_method and path.startswith(prefix):
+                return limit
+        return self.max_bytes
 
     async def _reject(self, send: Send) -> None:
         import json
@@ -167,10 +184,11 @@ class BodySizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        max_bytes = self._limit(scope)
         length = dict(scope.get("headers") or []).get(b"content-length")
         if length is not None:
             try:
-                too_big = int(length) > self.max_bytes
+                too_big = int(length) > max_bytes
             except ValueError:
                 too_big = True
             if too_big:
@@ -185,7 +203,7 @@ class BodySizeLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
+                if received > max_bytes:
                     raise _BodyTooLarge
             return message
 
