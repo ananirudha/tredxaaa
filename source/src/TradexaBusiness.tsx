@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { adminApi, authApi, isOtpRequired, type AdminUser, type Role, type VerificationState } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { adminApi, ApiError, applicationsApi, authApi, isOtpRequired, newIdempotencyKey, type AdminApplication, type AdminUser, type Application, type ApplicationStatus, type BusinessStep, type DocumentKind, type LegalStep, type PaymentMethod, type PersonalStep, type Role, type VerificationState } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
 import { bdMobileError, binError, documentError, emailError, etinError, expiryDateError, pastDateError, personNameError, phoneError, placeError, referenceError, requiredError, websiteError } from "./validation";
 
@@ -15,7 +15,10 @@ function Field({ label, required, children, className = "", error }: { label: st
   return <label className={`tx-field ${error ? "invalid" : ""} ${className}`}><span>{label}{required && <b>*</b>}</span>{children}{error && <small className="tx-field-error" role="alert">{error}</small>}</label>;
 }
 
-function UploadBox({ title, file, error, onFile }: { title: string; file?: File; error?: string; onFile: (file: File) => void }) {
+/** A chosen file, or a document already stored on the server. */
+type UploadedFile = { name: string; size: number };
+
+function UploadBox({ title, file, error, onFile }: { title: string; file?: UploadedFile; error?: string; onFile: (file: File) => void }) {
   const accept = (event: React.ChangeEvent<HTMLInputElement>) => {
     const selected = event.target.files?.[0];
     if (selected) onFile(selected);
@@ -30,13 +33,78 @@ type RegistrationForm = {
   licenceNumber: string; registrationDate: string; expiryDate: string; issuingAuthority: string; licenceIssueDate: string; licenceExpiryDate: string; customsStation: string;
   tradeLicence: string; etin: string; bin: string;
 };
-type FormErrors = Partial<Record<keyof RegistrationForm | "Licence" | "Trade" | "TIN" | "BIN", string>>;
+type DocumentKey = "Licence" | "Trade" | "TIN" | "BIN";
+type FormErrors = Partial<Record<keyof RegistrationForm | DocumentKey, string>>;
 
-export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRole: BusinessRole; draft: RegistrationDraft; onComplete: (role: BusinessRole) => void }) {
+const documentKinds: Record<DocumentKey, DocumentKind> = { Licence: "LICENCE", Trade: "TRADE_LICENCE", TIN: "ETIN", BIN: "BIN" };
+
+/**
+ * API field name -> RegistrationForm key. The one place where the C&F agent and
+ * importer/exporter shapes differ: both store their dates in the same API columns.
+ */
+function registrationFieldMap(role: BusinessRole): Record<string, keyof RegistrationForm | DocumentKey> {
+  const agent = role === "C&F Agent";
+  return {
+    contact_name: "fullName", contact_email: "email", contact_phone: "mobile", designation: "designation",
+    company_name: "companyName", business_type: "businessType", address: "address", district: "district", city: "city", country: "country",
+    business_phone: "contactNumber", website: "website",
+    licence_number: "licenceNumber", licence_registration_date: "registrationDate", licence_issue_date: "licenceIssueDate",
+    licence_expiry_date: agent ? "licenceExpiryDate" : "expiryDate",
+    issuing_authority: "issuingAuthority", customs_station: "customsStation",
+    trade_licence_number: "tradeLicence", etin_number: "etin", bin_vat_number: "bin",
+    "documents.LICENCE": "Licence", "documents.TRADE_LICENCE": "Trade", "documents.ETIN": "TIN", "documents.BIN": "BIN",
+  };
+}
+
+const stepFields: Record<number, string[]> = {
+  2: ["contact_name", "contact_email", "contact_phone", "designation"],
+  3: ["company_name", "business_type", "address", "district", "city", "country", "business_phone", "website"],
+  4: ["licence_number", "licence_registration_date", "licence_issue_date", "licence_expiry_date", "issuing_authority", "customs_station", "trade_licence_number", "etin_number", "bin_vat_number"],
+};
+
+function formFromApplication(application: Application, role: BusinessRole, current: RegistrationForm): RegistrationForm {
+  const next: Record<string, string> = { ...current };
+  const values = application as unknown as Record<string, unknown>;
+  for (const [field, key] of Object.entries(registrationFieldMap(role))) {
+    if (key in next && typeof values[field] === "string") next[key] = values[field] as string;
+  }
+  return next as RegistrationForm;
+}
+
+function stepPayload(step: number, form: RegistrationForm, role: BusinessRole): Record<string, string> {
+  const map = registrationFieldMap(role);
+  return Object.fromEntries(stepFields[step].map((field) => [field, form[map[field] as keyof RegistrationForm]]));
+}
+
+/** Server field errors keyed by API names -> the form's keys. */
+function formErrorsFromApi(fields: Record<string, string>, role: BusinessRole): FormErrors {
+  const map = registrationFieldMap(role);
+  const errors: FormErrors = {};
+  for (const [field, message] of Object.entries(fields)) if (map[field]) errors[map[field]] = message;
+  return errors;
+}
+
+function firstIncompleteStep(application: Application): number {
+  const incomplete = [2, 3, 4, 5].find((step) => !application.completed_steps.includes(step));
+  if (incomplete) return incomplete;
+  return application.payment?.status === "SUCCEEDED" ? 7 : 6;
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+export function RegistrationFlow({ initialRole, draft, resume = false, onComplete }: { initialRole: BusinessRole; draft: RegistrationDraft; resume?: boolean; onComplete: (role: BusinessRole) => void }) {
   const auth = useAuth();
   const [role] = useState<BusinessRole>(initialRole);
   const [step, setStep] = useState(1);
-  const [files, setFiles] = useState<Record<string, File>>({});
+  const [files, setFiles] = useState<Partial<Record<DocumentKey, File>>>({});
+  const [uploading, setUploading] = useState<Partial<Record<DocumentKey, boolean>>>({});
+  const [application, setApplication] = useState<Application | null>(null);
+  const [loadingApplication, setLoadingApplication] = useState(resume);
+  const [saving, setSaving] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
+  const paymentKey = useRef("");
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
   const [form, setForm] = useState<RegistrationForm>({
@@ -45,14 +113,15 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
     licenceNumber: "", registrationDate: "", expiryDate: "", issuingAuthority: "", licenceIssueDate: "", licenceExpiryDate: "", customsStation: "",
     tradeLicence: "", etin: "", bin: "",
   });
-  const [payment, setPayment] = useState("bKash");
+  const [payment, setPayment] = useState<PaymentMethod>("bKash");
   const [paymentState, setPaymentState] = useState<"idle" | "processing" | "success" | "failed">("idle");
   const [successModal,setSuccessModal]=useState(false);
   const [verificationEmail,setVerificationEmail]=useState(draft.email);
   const [verificationBusy,setVerificationBusy]=useState(false);
   const [verificationOtp,setVerificationOtp]=useState("");
   const [otpSent,setOtpSent]=useState(false);
-  const [emailVerified,setEmailVerified]=useState(false);
+  // Resuming a saved draft: the account and email were verified in an earlier session.
+  const [emailVerified,setEmailVerified]=useState(resume);
   const [verificationError,setVerificationError]=useState("");
   useEffect(()=>{ if(step===8) setSuccessModal(true); },[step]);
   const steps = ["Account Type", "Personal", "Business", "Legal", "Documents", "Review", "Payment", "Confirmation"];
@@ -94,10 +163,19 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
       errors.etin = etinError(values.etin);
       errors.bin = binError(values.bin);
     } else if (current === 5) {
-      errors.Licence = documentError(files.Licence, licenceDocument, true);
-      errors.Trade = documentError(files.Trade, "Trade Licence", true);
-      errors.TIN = documentError(files.TIN, "e-TIN certificate", true);
-      errors.BIN = documentError(files.BIN, "BIN certificate", false);
+      // Documents count once they are stored on the server.
+      const check = (key: DocumentKey, label: string, required: boolean) => {
+        if (uploading[key]) return `Wait for the ${label} to finish uploading.`;
+        if (serverDocument(key)) return "";
+        const file = files[key];
+        // An optional document that didn't upload is simply left out.
+        if (!file || !required) return documentError(undefined, label, required);
+        return documentError(file, label, required) || fieldErrors[key] || `Upload the ${label} again.`;
+      };
+      errors.Licence = check("Licence", licenceDocument, true);
+      errors.Trade = check("Trade", "Trade Licence", true);
+      errors.TIN = check("TIN", "e-TIN certificate", true);
+      errors.BIN = check("BIN", "BIN certificate", false);
     }
     return Object.fromEntries(Object.entries(errors).filter(([, message]) => message)) as FormErrors;
   };
@@ -114,32 +192,142 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
     onChange: update(name),
     "aria-invalid": fieldErrors[name] ? true : undefined,
   });
-  const chooseFile = (key: "Licence" | "Trade" | "TIN" | "BIN", label: string, required: boolean) => (file: File) => {
-    setFiles((current) => ({ ...current, [key]: file }));
-    setFieldErrors((current) => ({ ...current, [key]: documentError(file, label, required) }));
+  function serverDocument(key: DocumentKey) {
+    return application?.documents.find((document) => document.kind === documentKinds[key]);
+  }
+  const shownFile = (key: DocumentKey): UploadedFile | undefined => {
+    const stored = serverDocument(key);
+    return files[key] ?? (stored ? { name: stored.filename, size: stored.size } : undefined);
+  };
+  const applyApplication = (saved: Application) => {
+    setApplication(saved);
+    setForm((current) => formFromApplication(saved, role, current));
+    if (saved.payment?.status === "SUCCEEDED") setPaymentState("success");
   };
 
-  const next = () => {
+  // Load (or create) the saved application once the account exists.
+  useEffect(() => {
+    if (!emailVerified || application) return;
+    let cancelled = false;
+    applicationsApi.me()
+      .then((saved) => {
+        if (cancelled) return;
+        applyApplication(saved);
+        if (resume) setStep(firstIncompleteStep(saved));
+      })
+      .catch((loadError) => { if (!cancelled) setError(errorMessage(loadError, "Your application could not be loaded.")); })
+      .finally(() => { if (!cancelled) setLoadingApplication(false); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emailVerified]);
+
+  const chooseFile = (key: DocumentKey, label: string, required: boolean) => async (file: File) => {
+    const problem = documentError(file, label, required);
+    setFiles((current) => ({ ...current, [key]: file }));
+    setFieldErrors((current) => ({ ...current, [key]: problem }));
+    if (problem) return;
+    // Uploaded as soon as it is chosen.
+    setUploading((current) => ({ ...current, [key]: true }));
+    try {
+      applyApplication(await applicationsApi.uploadDocument(documentKinds[key], file));
+    } catch (uploadError) {
+      const message = uploadError instanceof ApiError ? uploadError.fields.file || uploadError.message : errorMessage(uploadError, "The file could not be uploaded.");
+      setFieldErrors((current) => ({ ...current, [key]: message }));
+    } finally {
+      setUploading((current) => ({ ...current, [key]: false }));
+    }
+  };
+
+  const focusFirstInvalid = () => {
+    window.requestAnimationFrame(() => {
+      const first = window.document.querySelector<HTMLElement>(".tx-reg-main [aria-invalid='true'], .tx-reg-main [data-invalid='true']");
+      first?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (first instanceof HTMLInputElement) first.focus({ preventScroll: true });
+    });
+  };
+  const showServerError = (serverError: unknown, fallback: string) => {
+    const mapped = serverError instanceof ApiError ? formErrorsFromApi(serverError.fields, role) : {};
+    setFieldErrors(mapped);
+    setError(Object.keys(mapped).length ? "Please fix the highlighted fields to continue." : errorMessage(serverError, fallback));
+    if (Object.keys(mapped).length) focusFirstInvalid();
+  };
+  const saveStep = (current: number): Promise<Application> => {
+    const body = stepPayload(current, form, role);
+    if (current === 2) return applicationsApi.savePersonal(body as PersonalStep);
+    if (current === 3) return applicationsApi.saveBusiness(body as BusinessStep);
+    return applicationsApi.saveLegal(body as LegalStep);
+  };
+  const submitApplication = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      setApplication(await applicationsApi.submit());
+      setStep(8);
+      window.scrollTo({ top: 0 });
+    } catch (submitError) {
+      if (submitError instanceof ApiError && submitError.code === "APPLICATION_LOCKED") {
+        // Submitted already (another tab): show the confirmation for the stored application.
+        const saved = await applicationsApi.me().catch(() => null);
+        if (saved?.reference) { setApplication(saved); setStep(8); return; }
+      }
+      showServerError(submitError, "Your application could not be submitted.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const next = async () => {
+    if (saving) return;
     const errors = validateStep(step);
     setFieldErrors(errors);
     if (Object.keys(errors).length) {
       setError("Please fix the highlighted fields to continue.");
-      window.requestAnimationFrame(() => {
-        const first = window.document.querySelector<HTMLElement>(".tx-reg-main [aria-invalid='true'], .tx-reg-main [data-invalid='true']");
-        first?.scrollIntoView({ behavior: "smooth", block: "center" });
-        if (first instanceof HTMLInputElement) first.focus({ preventScroll: true });
-      });
+      focusFirstInvalid();
       return;
     }
     setError("");
+    if (step === 7) { await submitApplication(); return; }
+    if (step >= 2 && step <= 4) {
+      setSaving(true);
+      try {
+        applyApplication(await saveStep(step));
+      } catch (saveError) {
+        showServerError(saveError, "Your changes could not be saved.");
+        return;
+      } finally {
+        setSaving(false);
+      }
+    }
     setStep(s => Math.min(8, s + 1));
     window.scrollTo({ top: 0 });
   };
   const back = () => { setError(""); setFieldErrors({}); setStep(s => Math.max(1, s - 1)); };
-  const pay = () => {
+  const pay = async (simulateFailure = false) => {
     setPaymentState("processing");
-    window.setTimeout(() => setPaymentState("success"), 700);
+    setPaymentError("");
+    setError("");
+    // One key per payment attempt, so a retried request can't charge twice.
+    if (!paymentKey.current) paymentKey.current = newIdempotencyKey();
+    try {
+      const result = await applicationsApi.pay(payment, simulateFailure, simulateFailure ? newIdempotencyKey() : paymentKey.current);
+      setApplication((current) => current ? { ...current, payment: result, can_pay: result.status !== "SUCCEEDED" } : current);
+      if (result.status === "SUCCEEDED") { setPaymentState("success"); return; }
+      paymentKey.current = "";
+      setPaymentError(result.failure_reason || "The payment failed. Please try again.");
+      setPaymentState("failed");
+    } catch (payError) {
+      if (payError instanceof ApiError && payError.code === "ALREADY_PAID") { setPaymentState("success"); return; }
+      paymentKey.current = "";
+      setPaymentError(errorMessage(payError, "The payment failed. Please try again."));
+      setPaymentState("failed");
+      if (payError instanceof ApiError && Object.keys(payError.fields).length) showServerError(payError, "The payment failed.");
+    }
   };
+  const fee = `৳${((application?.fee_amount ?? 100000) / 100).toLocaleString("en-US")}`;
+  const feeCurrency = application?.fee_currency ?? "BDT";
+  const saved = application ? formFromApplication(application, role, form) : form;
+  const documentNames: Record<DocumentKind, string> = { LICENCE: licenceDocument, TRADE_LICENCE: "Trade Licence", ETIN: "e-TIN certificate", BIN: "BIN certificate" };
+  const busy = saving || Object.values(uploading).some(Boolean);
   const sendCode = async (event: React.FormEvent) => {
     event.preventDefault();
     const problem = emailError(verificationEmail);
@@ -199,8 +387,9 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
     <header className="tx-reg-header"><div className="logo"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></div><span>Business registration</span></header>
     <div className="tx-stepper">{steps.map((label,i)=><div key={label} className={i+1===step?"active":i+1<step?"done":""}><b>{i+1}</b><span>{label}</span></div>)}</div>
     <main className="tx-reg-main">
-      <form id="tx-registration-step" noValidate onSubmit={(event) => { event.preventDefault(); if (step < 7) next(); }}>
-      {step === 1 && <><div className="tx-section-heading"><h1>Account type confirmed</h1><p>Your selected account type is carried automatically throughout this application.</p></div><div className="tx-account tx-account-readonly"><span className="tx-account-icon">{role==="Importer"?"IN":role==="Exporter"?"EX":"C&F"}</span><h2>{role}</h2><p>{accountDescriptions[role]}</p><em>Selected account · read only</em></div></>}
+      <form id="tx-registration-step" noValidate onSubmit={(event) => { event.preventDefault(); if (step < 7) void next(); }}>
+      {loadingApplication && <div className="tx-section-heading"><h1>Loading your application…</h1><p>Restoring the details you saved earlier.</p></div>}
+      {!loadingApplication && step === 1 && <><div className="tx-section-heading"><h1>Account type confirmed</h1><p>Your selected account type is carried automatically throughout this application.</p></div><div className="tx-account tx-account-readonly"><span className="tx-account-icon">{role==="Importer"?"IN":role==="Exporter"?"EX":"C&F"}</span><h2>{role}</h2><p>{accountDescriptions[role]}</p><em>Selected account · read only</em></div></>}
       {step === 2 && <><div className="tx-section-heading"><h1>Personal information</h1><p>Tell us who will manage this {role.toLowerCase()} account.</p></div><div className="tx-form-grid">
         <Field label="Full name" required error={fieldErrors.fullName}><input {...input("fullName")} autoComplete="name" placeholder="Full name"/></Field><Field label="Email address" required error={fieldErrors.email}><input {...input("email")} type="email" autoComplete="email" placeholder="name@company.com"/></Field>
         <Field label="Mobile number" required error={fieldErrors.mobile}><input {...input("mobile")} type="tel" inputMode="tel" autoComplete="tel" placeholder="+880"/></Field><Field label={isAgent?"Designation":"Company designation"} required error={fieldErrors.designation}><input {...input("designation")} autoComplete="organization-title" placeholder="Designation"/></Field>
@@ -218,22 +407,22 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
         <Field label="Trade Licence number" required error={fieldErrors.tradeLicence}><input {...input("tradeLicence")}/></Field><Field label="e-TIN number" required error={fieldErrors.etin}><input {...input("etin")} inputMode="numeric" maxLength={14}/></Field><Field label="BIN/VAT number (optional)" error={fieldErrors.bin}><input {...input("bin")} inputMode="numeric" maxLength={16}/></Field>
       </div></>}
       {step === 5 && <><div className="tx-section-heading"><h1>Document upload</h1><p>Upload clear, readable copies. PDF, JPG and PNG are supported.</p></div><div className="tx-upload-grid">
-        <UploadBox title={`${licenceDocument} *`} file={files.Licence} error={fieldErrors.Licence} onFile={chooseFile("Licence", licenceDocument, true)}/>
-        <UploadBox title="Trade Licence *" file={files.Trade} error={fieldErrors.Trade} onFile={chooseFile("Trade", "Trade Licence", true)}/><UploadBox title="e-TIN certificate *" file={files.TIN} error={fieldErrors.TIN} onFile={chooseFile("TIN", "e-TIN certificate", true)}/><UploadBox title="BIN certificate (optional)" file={files.BIN} error={fieldErrors.BIN} onFile={chooseFile("BIN", "BIN certificate", false)}/>
+        <UploadBox title={`${licenceDocument} *`} file={shownFile("Licence")} error={fieldErrors.Licence} onFile={chooseFile("Licence", licenceDocument, true)}/>
+        <UploadBox title="Trade Licence *" file={shownFile("Trade")} error={fieldErrors.Trade} onFile={chooseFile("Trade", "Trade Licence", true)}/><UploadBox title="e-TIN certificate *" file={shownFile("TIN")} error={fieldErrors.TIN} onFile={chooseFile("TIN", "e-TIN certificate", true)}/><UploadBox title="BIN certificate (optional)" file={shownFile("BIN")} error={fieldErrors.BIN} onFile={chooseFile("BIN", "BIN certificate", false)}/>
       </div></>}
       {step === 6 && <><div className="tx-section-heading"><h1>Review application</h1><p>Confirm the information below before payment.</p></div><div className="tx-review">
-        <section><h3>Account & personal</h3><button type="button" onClick={()=>setStep(2)}>Edit personal</button><dl><dt>Account type</dt><dd>{role}</dd><dt>Applicant</dt><dd>{form.fullName}</dd><dt>Email</dt><dd>{form.email}</dd><dt>Mobile</dt><dd>{form.mobile}</dd><dt>Designation</dt><dd>{form.designation}</dd></dl></section>
-        <section><h3>Business & legal</h3><button type="button" onClick={()=>setStep(3)}>Edit business</button><dl><dt>{isAgent?"C&F agency":"Company"}</dt><dd>{form.companyName}</dd><dt>Address</dt><dd>{[form.address, form.city, form.district, form.country].filter(Boolean).join(", ")}</dd>{!isAgent&&<><dt>Contact number</dt><dd>{form.contactNumber}</dd></>}<dt>{legalTitle}</dt><dd>{form.licenceNumber}</dd>{isAgent?<><dt>Licence validity</dt><dd>{formatDate(form.licenceIssueDate)} – {formatDate(form.licenceExpiryDate)}</dd></>:<><dt>{licenceShort} registered</dt><dd>{formatDate(form.registrationDate)}{form.expiryDate?` · expires ${formatDate(form.expiryDate)}`:""}</dd></>}<dt>Trade Licence</dt><dd>{form.tradeLicence}</dd><dt>e-TIN</dt><dd>{form.etin}</dd>{form.bin&&<><dt>BIN/VAT</dt><dd>{form.bin}</dd></>}</dl></section>
-        <section><h3>Documents</h3><button type="button" onClick={()=>setStep(5)}>Edit documents</button>{Object.entries(files).map(([k,f])=><p key={k}>{k}: {f.name} ({(f.size/1024).toFixed(1)} KB)</p>)}</section>
+        <section><h3>Account & personal</h3><button type="button" onClick={()=>setStep(2)}>Edit personal</button><dl><dt>Account type</dt><dd>{role}</dd><dt>Applicant</dt><dd>{saved.fullName}</dd><dt>Email</dt><dd>{saved.email}</dd><dt>Mobile</dt><dd>{saved.mobile}</dd><dt>Designation</dt><dd>{saved.designation}</dd></dl></section>
+        <section><h3>Business & legal</h3><button type="button" onClick={()=>setStep(3)}>Edit business</button><dl><dt>{isAgent?"C&F agency":"Company"}</dt><dd>{saved.companyName}</dd><dt>Address</dt><dd>{[saved.address, saved.city, saved.district, saved.country].filter(Boolean).join(", ")}</dd>{!isAgent&&<><dt>Contact number</dt><dd>{saved.contactNumber}</dd></>}<dt>{legalTitle}</dt><dd>{saved.licenceNumber}</dd>{isAgent?<><dt>Licence validity</dt><dd>{formatDate(saved.licenceIssueDate)} – {formatDate(saved.licenceExpiryDate)}</dd></>:<><dt>{licenceShort} registered</dt><dd>{formatDate(saved.registrationDate)}{saved.expiryDate?` · expires ${formatDate(saved.expiryDate)}`:""}</dd></>}<dt>Trade Licence</dt><dd>{saved.tradeLicence}</dd><dt>e-TIN</dt><dd>{saved.etin}</dd>{saved.bin&&<><dt>BIN/VAT</dt><dd>{saved.bin}</dd></>}</dl></section>
+        <section><h3>Documents</h3><button type="button" onClick={()=>setStep(5)}>Edit documents</button>{(application?.documents ?? []).map(d=><p key={d.kind}>{documentNames[d.kind]}: {d.filename} ({(d.size/1024).toFixed(1)} KB)</p>)}</section>
       </div></>}
-      {step === 7 && <><div className="tx-section-heading"><h1>Registration payment</h1><p>Frontend demonstration only. No real payment will be processed.</p></div><div className="tx-payment-layout"><div className="tx-payment-methods">{["bKash","Nagad","Debit/Credit card"].map(m=><button type="button" key={m} className={payment===m?"selected":""} onClick={()=>setPayment(m)}><b>{m}</b><span>{m==="bKash"?"Mobile payment":m==="Nagad"?"Mobile payment":"Card payment"}</span></button>)}</div><aside><h3>Payment summary</h3><dl><dt>Registration fee</dt><dd>৳1,000</dd><dt>Processing</dt><dd>৳0</dd><dt>Total</dt><dd>৳1,000 BDT</dd></dl>{paymentState==="failed"?<p className="tx-error">Mock payment failed. Please try again.</p>:null}<button type="button" className="tx-primary" onClick={pay} disabled={paymentState==="processing"}>{paymentState==="processing"?"Processing mock payment…":paymentState==="success"?"Payment successful":"Confirm Payment"}</button><button type="button" className="tx-link" onClick={()=>setPaymentState("failed")}>Simulate failed payment</button></aside></div>{paymentState==="success"&&<button type="button" className="tx-primary tx-continue" onClick={next}>Continue to confirmation</button>}</>}
-      {step === 8 && <div className="tx-success"><span>✓</span><h1>Application submitted</h1><p>Your mock payment and application have been recorded locally for demonstration.</p><div><b>Application ID</b><strong>TRX-2026-1042</strong></div><button type="button" className="tx-primary" onClick={()=>onComplete(role)}>View verification status</button>
+      {step === 7 && <><div className="tx-section-heading"><h1>Registration payment</h1><p>Frontend demonstration only. No real payment will be processed.</p></div><div className="tx-payment-layout"><div className="tx-payment-methods">{(["bKash","Nagad","Debit/Credit card"] as const).map(m=><button type="button" key={m} className={payment===m?"selected":""} onClick={()=>setPayment(m)} disabled={paymentState==="success"}><b>{m}</b><span>{m==="bKash"?"Mobile payment":m==="Nagad"?"Mobile payment":"Card payment"}</span></button>)}</div><aside><h3>Payment summary</h3><dl><dt>Registration fee</dt><dd>{fee}</dd><dt>Processing</dt><dd>৳0</dd><dt>Total</dt><dd>{fee} {feeCurrency}</dd></dl>{paymentState==="failed"?<p className="tx-error">{paymentError || "Mock payment failed. Please try again."}</p>:null}<button type="button" className="tx-primary" onClick={()=>void pay()} disabled={paymentState==="processing"||paymentState==="success"}>{paymentState==="processing"?"Processing mock payment…":paymentState==="success"?"Payment successful":"Confirm Payment"}</button><button type="button" className="tx-link" onClick={()=>void pay(true)} disabled={paymentState==="processing"||paymentState==="success"}>Simulate failed payment</button></aside></div>{paymentState==="success"&&<button type="button" className="tx-primary tx-continue" onClick={()=>void next()} disabled={saving}>{saving?"Submitting…":"Continue to confirmation"}</button>}</>}
+      {step === 8 && <div className="tx-success"><span>✓</span><h1>Application submitted</h1><p>Your application and registration payment have been received. A confirmation email with your application ID has been sent to {auth.user?.email ?? draft.email}.</p><div><b>Application ID</b><strong>{application?.reference ?? "—"}</strong></div><button type="button" className="tx-primary" onClick={()=>onComplete(role)}>View verification status</button>
         {successModal&&<div className="tx-success-modal-backdrop"><div className="tx-success-modal" role="dialog" aria-modal="true"><span className="tx-success-icon">✓</span><h2>Application Submitted Successfully!</h2><p>Thank you for registering with Tradexa!<br/><br/>Your business registration and submitted documents have been received successfully.<br/><br/>Our verification team will carefully review your information and submitted documents. The verification process may take up to 24 hours.<br/><br/>You will receive an email notification once your business has been successfully verified.<br/><br/>Thank you for your patience!</p><b>Expected review: up to 24 hours</b><button type="button" className="tx-primary" onClick={()=>{setSuccessModal(false);onComplete(role);}}>Continue to Tradexa</button></div></div>}
       </div>}
       </form>
       {error && <p className="tx-error" role="alert">{error}</p>}
     </main>
-    {step < 8 && <footer className="tx-reg-footer"><button type="button" className="tx-secondary" onClick={back} disabled={step===1}>Back</button>{step===7 ? <button type="button" className="tx-primary" onClick={paymentState==="success"?next:()=>setError("Complete the mock payment first.")}>Next</button> : <button type="submit" form="tx-registration-step" className="tx-primary">{step===6?"Proceed to payment":"Next"}</button>}</footer>}
+    {step < 8 && <footer className="tx-reg-footer"><button type="button" className="tx-secondary" onClick={back} disabled={step===1}>Back</button>{step===7 ? <button type="button" className="tx-primary" onClick={paymentState==="success"?()=>void next():()=>setError("Complete the mock payment first.")} disabled={saving}>{saving?"Submitting…":"Next"}</button> : <button type="submit" form="tx-registration-step" className="tx-primary" disabled={busy||loadingApplication}>{saving?"Saving…":Object.values(uploading).some(Boolean)?"Uploading…":step===6?"Proceed to payment":"Next"}</button>}</footer>}
   </div>;
 }
 
@@ -301,6 +490,18 @@ const adminTabs: Record<string, { status?: VerificationState; role?: Role }> = {
   Exporters: { role: "Exporter" },
   "C&F Agents": { role: "C&F Agent" },
 };
+const applicationStatusLabels: Record<ApplicationStatus, string> = {
+  DRAFT: "Draft",
+  SUBMITTED: "Submitted",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+};
+const adminDocumentLabels: Record<DocumentKind, string> = {
+  LICENCE: "Licence (IRC / ERC / C&F)",
+  TRADE_LICENCE: "Trade Licence",
+  ETIN: "e-TIN certificate",
+  BIN: "BIN certificate",
+};
 const adminStatusLabels: Record<VerificationState, string> = {
   EMAIL_UNVERIFIED: "Email unverified",
   PENDING_VERIFICATION: "Pending",
@@ -315,6 +516,7 @@ export function AdminDashboard() {
   const [users,setUsers]=useState<AdminUser[]>([]);
   const [localStatus,setLocalStatus]=useState<Record<string,string>>({});
   const [error,setError]=useState("");
+  const [viewing,setViewing]=useState<{ user: AdminUser; application: AdminApplication } | null>(null);
   const cards=[["Total Importers","184"],["Total Exporters","127"],["Total C&F Agents","63"],["Pending Applications","38"],["Approved Businesses","301"],["Rejected Applications","19"],["Expired Authentications","14"],["Registration Revenue","৳184,000"],["Renewal Revenue","৳62,500"]];
   useEffect(()=>{
     let cancelled=false;
@@ -323,11 +525,22 @@ export function AdminDashboard() {
       .catch(loadError=>{if(!cancelled){setUsers([]);setError(loadError instanceof Error?loadError.message:"Applications could not be loaded.");}});
     return ()=>{cancelled=true;};
   },[selected]);
-  const replace=(updated:AdminUser)=>setUsers(list=>list.map(user=>user.id===updated.id?updated:user));
+  const replace=(updated:AdminUser)=>{setUsers(list=>list.map(user=>user.id===updated.id?updated:user));setViewing(current=>current&&current.user.id===updated.id?null:current);};
+  const viewApplication=async(user:AdminUser)=>{try{setViewing({user,application:await adminApi.application(user.id)});setError("");}catch(viewError){setViewing(null);setError(viewError instanceof Error?viewError.message:"The application could not be loaded.");}};
+  const openDocument=async(user:AdminUser,kind:DocumentKind)=>{
+    // Opened synchronously so the browser doesn't treat it as a pop-up, then pointed at the file.
+    const tab=window.open("","_blank");
+    try{const url=URL.createObjectURL(await adminApi.document(user.id,kind));if(tab)tab.location.href=url;else window.location.assign(url);window.setTimeout(()=>URL.revokeObjectURL(url),60_000);setError("");}
+    catch(openError){tab?.close();setError(openError instanceof Error?openError.message:"The document could not be opened.");}
+  };
   const approve=async(user:AdminUser)=>{try{replace(await adminApi.approve(user.id));setApprovalEmail(user.email);setError("");}catch(actionError){setError(actionError instanceof Error?actionError.message:"The application could not be approved.");}};
   const reject=async(user:AdminUser)=>{const reason=window.prompt(`Reason for rejecting ${user.company||user.name}:`);if(!reason?.trim())return;try{replace(await adminApi.reject(user.id,reason.trim()));setError("");}catch(actionError){setError(actionError instanceof Error?actionError.message:"The application could not be rejected.");}};
-  const rows=users.map(user=>[user.id,`TRX-${user.id.slice(0,4).toUpperCase()}`,user.company||user.name,user.role,localStatus[user.id]||adminStatusLabels[user.verification_status]]);
-  return <div className="tx-page tx-admin"><PageHead eyebrow="ADMINISTRATION" title="Tradexa verification operations" sub="Application review workspace"/><div className="tx-overview-cards">{cards.map(([label,value])=><article className="tx-card" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div><section className="tx-card"><div className="tx-admin-tabs">{Object.keys(adminTabs).map(t=><button className={selected===t?"active":""} onClick={()=>setSelected(t)} key={t}>{t}</button>)}</div>{error&&<p className="tx-error">{error}</p>}<div className="tx-table"><div className="tx-table-row head"><b>Application</b><b>Business</b><b>Type</b><b>Status</b><b>Actions</b></div>{rows.map((row,i)=><div className="tx-table-row" key={row[0]}><span>{row[1]}</span><span>{row[2]}</span><span>{row[3]}</span><span>{row[4]}</span><div><button onClick={()=>void approve(users[i])}>Approve Application</button><button onClick={()=>void reject(users[i])}>Reject Application</button><button onClick={()=>setLocalStatus(v=>({...v,[users[i].id]:"Additional Information"}))}>Request Additional Information</button></div></div>)}</div></section>{approvalEmail&&<section className="tx-card tx-email-preview"><h3>Approval email sent</h3><p><b>Subject:</b> Your Tradexa Business Account Has Been Verified!</p><p>Sent to {approvalEmail}. When they next log in with their password, they'll receive a one-time code by email to finish signing in.</p><small>Requesting additional information is not connected to the server yet.</small></section>}</div>;
+  const rows=users.map(user=>[user.id,user.application_reference||(user.application_status?applicationStatusLabels[user.application_status]:"Not started"),user.company||user.name,user.role,localStatus[user.id]||`${adminStatusLabels[user.verification_status]}${user.application_status?` · ${applicationStatusLabels[user.application_status]}`:""}`]);
+  return <div className="tx-page tx-admin"><PageHead eyebrow="ADMINISTRATION" title="Tradexa verification operations" sub="Application review workspace"/><div className="tx-overview-cards">{cards.map(([label,value])=><article className="tx-card" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div><section className="tx-card"><div className="tx-admin-tabs">{Object.keys(adminTabs).map(t=><button className={selected===t?"active":""} onClick={()=>setSelected(t)} key={t}>{t}</button>)}</div>{error&&<p className="tx-error">{error}</p>}<div className="tx-table"><div className="tx-table-row head"><b>Application</b><b>Business</b><b>Type</b><b>Status</b><b>Actions</b></div>{rows.map((row,i)=><div className="tx-table-row" key={row[0]}><span>{row[1]}</span><span>{row[2]}</span><span>{row[3]}</span><span>{row[4]}</span><div><button onClick={()=>void viewApplication(users[i])}>View application</button><button onClick={()=>void approve(users[i])}>Approve Application</button><button onClick={()=>void reject(users[i])}>Reject Application</button><button onClick={()=>setLocalStatus(v=>({...v,[users[i].id]:"Additional Information"}))}>Request Additional Information</button></div></div>)}</div></section>{viewing&&(()=>{const a=viewing.application;const agent=a.account_type==="C&F Agent";const date=(v:string|null)=>v?new Date(`${v}T00:00:00`).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"—";const paid=a.payments.find(p=>p.status==="SUCCEEDED");return <section className="tx-card tx-email-preview"><h3>Application {a.reference??"(not submitted)"} · {applicationStatusLabels[a.status]}</h3><p>{viewing.user.email} · {a.account_type}{a.submitted_at?` · submitted ${new Date(a.submitted_at).toLocaleString()}`:""}</p><div className="tx-review">
+      <section><h3>Applicant</h3><dl><dt>Name</dt><dd>{a.contact_name??"—"}</dd><dt>Email</dt><dd>{a.contact_email??"—"}</dd><dt>Mobile</dt><dd>{a.contact_phone??"—"}</dd><dt>Designation</dt><dd>{a.designation??"—"}</dd></dl></section>
+      <section><h3>Business & legal</h3><dl><dt>{agent?"C&F agency":"Company"}</dt><dd>{a.company_name??"—"}</dd><dt>{agent?"Registered business name":"Business type"}</dt><dd>{a.business_type??"—"}</dd><dt>Address</dt><dd>{[a.address,a.city,a.district,a.country].filter(Boolean).join(", ")||"—"}</dd>{!agent&&<><dt>Contact number</dt><dd>{a.business_phone??"—"}</dd><dt>Website</dt><dd>{a.website??"—"}</dd></>}<dt>Licence number</dt><dd>{a.licence_number??"—"}</dd>{agent?<><dt>Issuing authority</dt><dd>{a.issuing_authority??"—"}</dd><dt>Licence validity</dt><dd>{date(a.licence_issue_date)} – {date(a.licence_expiry_date)}</dd><dt>Customs station</dt><dd>{a.customs_station??"—"}</dd></>:<><dt>Registered</dt><dd>{date(a.licence_registration_date)}{a.licence_expiry_date?` · expires ${date(a.licence_expiry_date)}`:""}</dd></>}<dt>Trade Licence</dt><dd>{a.trade_licence_number??"—"}</dd><dt>e-TIN</dt><dd>{a.etin_number??"—"}</dd><dt>BIN/VAT</dt><dd>{a.bin_vat_number??"—"}</dd></dl></section>
+      <section><h3>Documents & payment</h3>{a.documents.length?a.documents.map(d=><p key={d.kind}>{adminDocumentLabels[d.kind]}: {d.filename} ({(d.size/1024).toFixed(1)} KB) <button type="button" className="tx-link" onClick={()=>void openDocument(viewing.user,d.kind)}>Open</button></p>):<p>No documents uploaded.</p>}<dl><dt>Payment</dt><dd>{paid?`${paid.method} · ৳${(paid.amount/100).toLocaleString("en-US")} ${paid.currency} · ${paid.paid_at?new Date(paid.paid_at).toLocaleString():""}`:a.payments.length?`${a.payments.length} failed attempt(s)`:"Not paid"}</dd>{a.review_note&&<><dt>Review note</dt><dd>{a.review_note}</dd></>}</dl></section>
+    </div><button type="button" className="tx-secondary" onClick={()=>setViewing(null)}>Close</button></section>;})()}{approvalEmail&&<section className="tx-card tx-email-preview"><h3>Approval email sent</h3><p><b>Subject:</b> Your Tradexa Business Account Has Been Verified!</p><p>Sent to {approvalEmail}. When they next log in with their password, they'll receive a one-time code by email to finish signing in.</p><small>Requesting additional information is not connected to the server yet.</small></section>}</div>;
 }
 
 function PageHead({eyebrow,title,sub}:{eyebrow:string,title:string,sub:string}){return <div className="tx-page-head"><span>{eyebrow}</span><h1>{title}</h1><p>{sub}</p></div>}

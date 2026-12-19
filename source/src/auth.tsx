@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   apiFetchObjectUrl,
+  applicationsApi,
   authApi,
   isOtpRequired,
   onSessionChange,
@@ -42,13 +43,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     onSessionChange((session) => setUserState(session?.user ?? null));
     // Restore the session from the refresh cookie (shared promise, safe under StrictMode).
-    // An account still awaiting verification is not restored: a reload returns it to the login page.
+    // An account awaiting review is only restored while its registration is still a draft (so the
+    // person can resume it); once submitted, a reload returns it to the login page.
     void refreshSession()
       .then(async (session) => {
         const u = session?.user;
         const awaitingReview = u?.verification_status === "PENDING_VERIFICATION"
           && u.role !== "Administrator" && u.role !== "Developer";
         if (!awaitingReview) return;
+        const application = await applicationsApi.me().catch(() => null);
+        if (application?.status === "DRAFT") return;
         try { await authApi.logout(); } catch { /* the local session is cleared regardless */ }
         setSession(null);
       })
