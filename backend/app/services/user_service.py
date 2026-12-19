@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.core.errors import AppError
 from app.core.security import verify_password
 from app.db import after_commit, on_rollback
-from app.models import OtpPurpose, User, VerificationStatus
+from app.models import ApplicationStatus, BusinessApplication, OtpPurpose, User, VerificationStatus
 from app.schemas.common import role_from_display
 from app.schemas.user import AdminListQuery, ProfileUpdateIn
 from app.services import audit_service, otp_service
@@ -205,7 +205,11 @@ async def deactivate(db: AsyncSession, user: User, password: str | None, ip: str
 # ---- admin -------------------------------------------------------------------
 
 
-async def list_users(db: AsyncSession, query: AdminListQuery) -> tuple[list[User], int]:
+AdminRow = tuple[User, ApplicationStatus | None, str | None]
+
+
+async def list_users(db: AsyncSession, query: AdminListQuery) -> tuple[list[AdminRow], int]:
+    """Users with their application status and reference, in one query (no N+1)."""
     stmt = select(User)
     if query.status:
         stmt = stmt.where(User.verification_status == VerificationStatus(query.status))
@@ -222,9 +226,11 @@ async def list_users(db: AsyncSession, query: AdminListQuery) -> tuple[list[User
             )
         )
     total = await db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = await db.scalars(
-        stmt.order_by(User.created_at.asc(), User.id)
+    rows = await db.execute(
+        stmt.add_columns(BusinessApplication.status, BusinessApplication.reference)
+        .outerjoin(BusinessApplication, BusinessApplication.user_id == User.id)
+        .order_by(User.created_at.asc(), User.id)
         .offset((query.page - 1) * query.size)
         .limit(query.size)
     )
-    return list(rows), total
+    return [(user, status, reference) for user, status, reference in rows], total

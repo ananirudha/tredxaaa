@@ -45,7 +45,13 @@ from app.config import get_settings  # noqa: E402
 from app.core.rate_limit import reset_rate_limits  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Role, User, VerificationStatus  # noqa: E402
+from app.models import (  # noqa: E402
+    ApplicationStatus,
+    BusinessApplication,
+    Role,
+    User,
+    VerificationStatus,
+)
 from app.services import email_service  # noqa: E402
 from app.services.email_service import OutgoingEmail  # noqa: E402
 
@@ -193,3 +199,25 @@ async def auth_headers(
     client: httpx.AsyncClient, email: str = "user@example.com", password: str = PASSWORD
 ) -> dict[str, str]:
     return bearer((await login(client, email, password))["access_token"])
+
+
+async def make_application(
+    db: AsyncSession,
+    user: User,
+    *,
+    status: ApplicationStatus = ApplicationStatus.SUBMITTED,
+    reference: str | None = "TRX-2026-900001",
+    **extra: Any,
+) -> BusinessApplication:
+    """An application row written directly, for admin tests that don't walk the flow."""
+    application = BusinessApplication(
+        user_id=user.id,
+        account_type=user.role,
+        status=status,
+        reference=reference if status is not ApplicationStatus.DRAFT else None,
+        company_name=user.company_name,
+        **extra,
+    )
+    db.add(application)
+    await db.commit()
+    return application

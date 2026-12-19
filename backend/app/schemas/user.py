@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.models import User
-from app.models.enums import VerificationStatus
+from app.models.enums import ApplicationStatus, VerificationStatus
 from app.schemas.common import Email, Name, OtpCode, RoleDisplay, StrictModel, role_display
 
 StatusName = Literal["EMAIL_UNVERIFIED", "PENDING_VERIFICATION", "APPROVED", "REJECTED", "VERIFIED"]
@@ -106,11 +106,26 @@ class PhotoOut(BaseModel):
 class AdminUserOut(UserOut):
     created_at: datetime
     is_active: bool
+    application_status: Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED"] | None = None
+    application_reference: str | None = None
 
     @classmethod
-    def from_user(cls, user: User) -> "AdminUserOut":
+    def from_user(
+        cls,
+        user: User,
+        application_status: ApplicationStatus | None = None,
+        application_reference: str | None = None,
+    ) -> "AdminUserOut":
         base = UserOut.from_user(user).model_dump()
-        return cls(**base, created_at=user.created_at, is_active=user.is_active)
+        return cls(
+            **base,
+            created_at=user.created_at,
+            is_active=user.is_active,
+            application_status=(
+                ApplicationStatus(application_status).value if application_status else None
+            ),
+            application_reference=application_reference,
+        )
 
 
 class AdminUserPage(BaseModel):
