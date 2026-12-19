@@ -97,6 +97,17 @@ class Settings(BaseSettings):
     # Tests run AI jobs inline (awaited) instead of as background tasks.
     AI_JOBS_INLINE: bool = False
 
+    # Built-in document verification (PDF text + Tesseract OCR, field extraction and
+    # cross-document checks), used whenever DOCUMENT_VERIFICATION_URL is not set.
+    LOCAL_VERIFICATION_ENABLED: bool = True
+    # Path to the tesseract binary when it isn't on PATH. Without it, scanned PDFs and
+    # images can't be read and stay Pending Review.
+    TESSERACT_CMD: str | None = None
+    OCR_LANGUAGES: str = "eng"
+    # Pages read per document, and the time a whole verification run may take.
+    VERIFICATION_MAX_PAGES: int = 10
+    LOCAL_VERIFICATION_TIMEOUT_SECONDS: float = 300
+
     # Periodic checks (trade flags, licence expiry, AI failure alerts); one instance runs
     # them at a time, guarded by a Postgres advisory lock.
     PERIODIC_CHECKS_ENABLED: bool = True

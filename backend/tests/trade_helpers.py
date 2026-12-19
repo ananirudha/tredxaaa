@@ -149,3 +149,93 @@ ISSUE = {
 
 def dumps(value: Any) -> str:
     return json.dumps(value)
+
+
+def make_pdf(*pages: list[str]) -> bytes:
+    """A real text PDF (Helvetica, one text line per entry) for verification tests."""
+
+    def esc(text: str) -> str:
+        return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    count = len(pages)
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids ["
+        + b" ".join(f"{3 + 2 * i} 0 R".encode() for i in range(count))
+        + f"] /Count {count} >>".encode(),
+    ]
+    font = 3 + 2 * count
+    for i, lines in enumerate(pages):
+        stream = "BT /F1 11 Tf 14 TL 50 800 Td " + " ".join(f"({esc(t)}) '" for t in lines)
+        data = (stream + " ET").encode("latin-1")
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {4 + 2 * i} 0 R "
+            f"/Resources << /Font << /F1 {font} 0 R >> >> >>".encode()
+        )
+        objects.append(f"<< /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
+    return bytes(out)
+
+
+INVOICE_LINES = [
+    "COMMERCIAL INVOICE",
+    "Invoice No: CI-2026-0457",
+    "Invoice Date: 12/02/2026",
+    "Seller: Shenzhen Exports Co., Ltd",
+    "Buyer: Dhaka Imports Ltd",
+    "L/C No: LC-889201",
+    "HS Code: 5205.11",
+    "Country of Origin: China",
+    "Total Quantity: 20 MT",
+    "Total Amount: USD 12,000.00",
+]
+PACKING_LINES = [
+    "PACKING LIST",
+    "Packing List No: PL-2026-0457",
+    "Date: 12/02/2026",
+    "Exporter: Shenzhen Exports Co., Ltd",
+    "Consignee: Dhaka Imports Ltd",
+    "Total Quantity: 20 MT",
+    "Number of Packages: 400",
+    "Gross Weight: 20,400 KG",
+    "Net Weight: 20,000 KG",
+]
+
+
+async def confirm_exporter(client: httpx.AsyncClient, p: Parties, request_id: str) -> None:
+    linked = await client.post(
+        f"/api/import-requests/{request_id}/exporter",
+        json={"exporter_id": str(p.exporter.id)},
+        headers=p.importer_h,
+    )
+    assert linked.status_code == 200, linked.text
+    confirmed = await client.post(
+        f"/api/exporter/import-requests/{request_id}/confirm", headers=p.exporter_h
+    )
+    assert confirmed.status_code in (200, 204), confirmed.text
+
+
+async def accepted_assignment(client: httpx.AsyncClient, p: Parties, request_id: str) -> str:
+    """Upload the required documents, authorize the agent and accept: the assignment id."""
+    await upload_required(client, p.importer_h, request_id)
+    assigned = await client.post(
+        f"/api/import-requests/{request_id}/assignment",
+        json={"agent_id": str(p.agent.id)},
+        headers=p.importer_h,
+    )
+    assert assigned.status_code == 200, assigned.text
+    assignment_id = str(assigned.json()["id"])
+    accepted = await client.post(f"/api/assignments/{assignment_id}/accept", headers=p.agent_h)
+    assert accepted.status_code == 200, accepted.text
+    return assignment_id

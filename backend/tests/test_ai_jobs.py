@@ -36,7 +36,10 @@ async def _documents(client: httpx.AsyncClient, headers: dict[str, str], rid: st
     return documents
 
 
-async def test_not_configured_is_503(client: httpx.AsyncClient, db: AsyncSession) -> None:
+async def test_not_configured_is_503(
+    client: httpx.AsyncClient, db: AsyncSession, settings: Any, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(settings, "LOCAL_VERIFICATION_ENABLED", False)
     p, rid = await _submitted(client, db)
     doc = (await _documents(client, p.importer_h, rid))[0]
     response = await client.post(f"/api/documents/{doc['id']}/verify", headers=p.importer_h)

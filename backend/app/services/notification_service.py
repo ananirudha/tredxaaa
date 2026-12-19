@@ -54,6 +54,8 @@ KINDS: dict[str, Kind] = {
     "assignment_completed": Kind("Clearance completed", "user", True),
     "complaint_update": Kind("Complaint update", "user", True),
     "human_review_update": Kind("Human review update", "user", False),
+    "shipment_update": Kind("Shipment update", "user", False),
+    "new_message": Kind("New message", "user", False),
     "agent_suspended": Kind("Your C&F agent's account was suspended", "user", True),
 }
 

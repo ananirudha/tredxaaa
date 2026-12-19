@@ -499,10 +499,63 @@ export function ChangePassword({ onComplete }: { onComplete: () => void }) {
   </form></div></div>;
 }
 
+const LICENCE_LABELS: Record<BusinessRole, string> = { Importer: "IRC number", Exporter: "ERC number", "C&F Agent": "C&F licence number" };
+
+function displayDate(value: string | null | undefined): string {
+  return value ? new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "Not provided";
+}
+
+/** The signed-in business's real application: status, licence dates and registration payment. */
 export function BusinessDashboard() {
-  const [status,setStatus]=useState("Verified Business");
-  const badges=["Pending Verification","Verified Business","Additional Information Required","Rejected","Expired"];
-  return <div className="tx-page"><PageHead eyebrow="BUSINESS VERIFICATION" title="Compliance overview" sub="Tradexa authentication and licence status"/><div className="tx-compliance-grid"><section className="tx-card tx-company-card"><div className="tx-company-mark">DT</div><div><h2>Dhaka Trade Imports Ltd.</h2><p>Importer · Tradexa Verification ID <b>TX-VER-24018</b></p><span className={`tx-verification ${status==="Verified Business"?"verified":"attention"}`}>{status}</span></div></section><section className="tx-card"><h3>Authentication</h3><dl className="tx-details"><dt>IRC number</dt><dd>IRC-2026-1842</dd><dt>Issue date</dt><dd>18 Dec 2025</dd><dt>Expiry date</dt><dd>17 Dec 2026</dd><dt>Next renewal</dt><dd>17 Nov 2026</dd><dt>Registration payment</dt><dd>Mock confirmed</dd></dl></section></div><div className="tx-card tx-status-controls"><h3>Verification badge demo</h3><div>{badges.map(b=><button key={b} className={status===b?"selected":""} onClick={()=>setStatus(b)}>{b}</button>)}</div></div></div>;
+  const auth = useAuth();
+  const [application, setApplication] = useState<Application>();
+  const [error, setError] = useState("");
+  const [staff, setStaff] = useState(false);
+  useEffect(() => {
+    applicationsApi.me().then(setApplication).catch((loadError: unknown) => {
+      if (loadError instanceof ApiError && (loadError.status === 403 || loadError.status === 404)) setStaff(true);
+      else setError(loadError instanceof Error ? loadError.message : "Your application could not be loaded.");
+    });
+  }, []);
+  if (staff) return <div className="tx-page"><PageHead eyebrow="BUSINESS VERIFICATION" title="Compliance overview" sub="Tradexa authentication and licence status"/><section className="tx-card"><h3>No business application on this account</h3><p className="tx-renew-status">Staff accounts don't register a business. Sign in with an importer, exporter or C&amp;F agent account to see its verification.</p></section></div>;
+  if (!application) return <div className="tx-page"><PageHead eyebrow="BUSINESS VERIFICATION" title="Compliance overview" sub="Tradexa authentication and licence status"/>{error ? <p className="tx-error" role="alert">{error}</p> : <p role="status">Loading your application…</p>}</div>;
+
+  const role = application.account_type as BusinessRole;
+  const company = application.company_name || auth.user?.company || "Company name not provided";
+  const initials = company.split(/\s+/).filter((w) => /^[A-Za-z]/.test(w)).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "TX";
+  const today = new Date().toISOString().slice(0, 10);
+  const expired = application.status === "APPROVED" && Boolean(application.licence_expiry_date) && application.licence_expiry_date! < today;
+  const [label, tone] = expired ? ["Expired", "attention"]
+    : application.status === "APPROVED" ? ["Verified Business", "verified"]
+    : application.status === "SUBMITTED" ? ["Pending Verification", "attention"]
+    : application.status === "CHANGES_REQUESTED" ? ["Additional Information Required", "attention"]
+    : application.status === "REJECTED" ? ["Rejected", "attention"]
+    : ["Application not submitted", "attention"];
+  const expiry = application.licence_expiry_date;
+  const renewal = expiry ? new Date(new Date(`${expiry.slice(0, 10)}T00:00:00`).getTime() - 30 * 86_400_000).toISOString().slice(0, 10) : null;
+  const payment = application.payment;
+  const paymentText = !payment ? "Not paid"
+    : payment.status === "SUCCEEDED" ? `Paid ${payment.currency === "BDT" ? "৳" : `${payment.currency} `}${(payment.amount / 100).toLocaleString()} via ${payment.method}${payment.paid_at ? ` on ${displayDate(payment.paid_at)}` : ""}`
+    : payment.status === "FAILED" ? `Failed${payment.failure_reason ? `: ${payment.failure_reason}` : ""}` : "Pending";
+
+  return <div className="tx-page"><PageHead eyebrow="BUSINESS VERIFICATION" title="Compliance overview" sub="Tradexa authentication and licence status"/>
+    <div className="tx-compliance-grid">
+      <section className="tx-card tx-company-card"><div className="tx-company-mark">{initials}</div><div><h2>{company}</h2><p>{role}{application.business_type ? ` · ${application.business_type}` : ""} · Tradexa Verification ID <b>{application.reference ?? "issued when you submit"}</b></p><span className={`tx-verification ${tone}`}>{label}</span></div></section>
+      <section className="tx-card"><h3>Authentication</h3><dl className="tx-details">
+        <dt>{LICENCE_LABELS[role] ?? "Licence number"}</dt><dd>{application.licence_number || "Not provided"}</dd>
+        <dt>Issue date</dt><dd>{displayDate(application.licence_issue_date ?? application.licence_registration_date)}</dd>
+        <dt>Expiry date</dt><dd>{displayDate(expiry)}</dd>
+        <dt>Next renewal</dt><dd>{renewal ? displayDate(renewal) : "—"}</dd>
+        {role === "C&F Agent" && <><dt>Customs station</dt><dd>{application.customs_station || "Not provided"}</dd></>}
+        <dt>Registration payment</dt><dd>{paymentText}</dd>
+        {application.submitted_at && <><dt>Submitted</dt><dd>{displayDate(application.submitted_at)}</dd></>}
+        {application.reviewed_at && <><dt>Reviewed</dt><dd>{displayDate(application.reviewed_at)}</dd></>}
+      </dl></section>
+    </div>
+    {(application.changes_requested || application.review_note || application.status === "SUBMITTED" || application.status === "DRAFT") && <div className="tx-card tx-status-controls"><h3>{application.changes_requested ? "What the reviewer asked for" : application.status === "REJECTED" ? "Reason" : application.status === "SUBMITTED" ? "Under review" : application.status === "DRAFT" ? "Finish your application" : "Reviewer note"}</h3>
+      <p className="tx-renew-status">{application.changes_requested?.message ?? application.review_note ?? (application.status === "SUBMITTED" ? `Our team reviews applications within ${application.review_sla_hours} hours.` : `${application.completed_steps.length} of 4 steps completed. Complete registration and payment to be verified.`)}</p>
+    </div>}
+  </div>;
 }
 
 export function RenewalPage() {

@@ -100,16 +100,10 @@ class ImportRequestExporter(Base):
 
 
 class TradeDocument(TimestampMixin, Base):
+    """One uploaded file and its versions. A type may have several files (a second invoice
+    page, an amended permit); replacing a file adds a version to the same document."""
+
     __tablename__ = "trade_documents"
-    __table_args__ = (
-        Index(
-            "uq_trade_documents_one_active_per_type",
-            "import_request_id",
-            "document_type",
-            unique=True,
-            postgresql_where=text("removed_at IS NULL AND document_type <> 'OTHER'"),
-        ),
-    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     import_request_id: Mapped[uuid.UUID] = mapped_column(
@@ -174,6 +168,14 @@ class DocumentVerification(Base):
     external_verification_id: Mapped[str | None] = mapped_column(String(128))
     issues: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default="[]")
     missing_documents: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
+    # "tradexa-local-1" for the built-in checks, "external" for the configured AI service.
+    engine: Mapped[str | None] = mapped_column(String(32))
+    # Values read from the file ({key: {label, value, page}}), kept apart from the file.
+    extracted_fields: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}"
+    )
+    # What was checked and what couldn't be read, in plain sentences.
+    notes: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     requested_by: Mapped[uuid.UUID | None] = mapped_column(_user_fk("SET NULL"))
     recorded_at: Mapped[datetime] = mapped_column(server_default=func.now(), default=utcnow)
 

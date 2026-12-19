@@ -48,7 +48,9 @@ async def test_requirements_are_public(client: httpx.AsyncClient) -> None:
     body = response.json()
     assert "Commercial Invoice" in body["required_types"]
     assert "Other" not in body["required_types"]
-    assert body["verification_available"] is False
+    # No AI service is configured in tests, so Tradexa's built-in checks are used.
+    assert body["verification_available"] is True
+    assert body["verification_engine"] == "local"
     assert body["max_file_bytes"] == 20 * 1024 * 1024
 
 
@@ -116,18 +118,24 @@ async def test_documents_versions_and_downloads(
     assert doc["document_type"] == "Commercial Invoice"
     assert len(doc["versions"]) == 1
 
-    # Uploading the same type again adds a version to the same document.
+    # Uploading the same type again adds a second file of that type.
     same = await upload(client, p.importer_h, rid, "Commercial Invoice")
     assert same.status_code == 200
-    assert len(same.json()["documents"]) == 1
-    assert len(same.json()["documents"][0]["versions"]) == 2
+    invoices = [d for d in same.json()["documents"] if d["document_type"] == "Commercial Invoice"]
+    assert len(invoices) == 2
+    second = next(d for d in invoices if d["id"] != doc["id"])
 
-    replaced = await upload(
-        client, p.importer_h, rid, "Commercial Invoice", PDF + b"v3", replace=doc["id"]
-    )
-    assert replaced.status_code == 200, replaced.text
-    versions = replaced.json()["documents"][0]["versions"]
+    # Replacing a file adds a version to that document; the old versions stay.
+    for content in (PDF + b"v2", PDF + b"v3"):
+        replaced = await upload(
+            client, p.importer_h, rid, "Commercial Invoice", content, replace=doc["id"]
+        )
+        assert replaced.status_code == 200, replaced.text
+    versions = next(d for d in replaced.json()["documents"] if d["id"] == doc["id"])["versions"]
     assert [v["version"] for v in versions] == [1, 2, 3]
+    assert (
+        await client.delete(f"/api/documents/{second['id']}", headers=p.importer_h)
+    ).status_code == 204
     wrong_type = await upload(client, p.importer_h, rid, "Packing List", replace=doc["id"])
     assert wrong_type.status_code == 422
 
@@ -177,7 +185,8 @@ async def test_submit_needs_required_documents(client: httpx.AsyncClient, db: As
     await upload_required(client, p.importer_h, rid)
     ok = await client.post(f"/api/import-requests/{rid}/submit", headers=p.importer_h)
     assert ok.status_code == 200, ok.text
-    assert ok.json()["jobs"] == []  # no verification service configured
+    # Without an AI service, one built-in verification run covers every document.
+    assert [j["kind"] for j in ok.json()["jobs"]] == ["DOCUMENT_VERIFICATION"]
     assert ok.json()["import_request"]["submitted_at"] is not None
 
 

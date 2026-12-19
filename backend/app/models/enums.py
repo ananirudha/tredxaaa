@@ -221,3 +221,41 @@ class ComplaintStatus(enum.StrEnum):
     IN_REVIEW = "IN_REVIEW"
     RESOLVED = "RESOLVED"
     DISMISSED = "DISMISSED"
+
+
+class ShipmentMilestone(enum.StrEnum):
+    BOOKED = "BOOKED"
+    DEPARTED = "DEPARTED"
+    IN_TRANSIT = "IN_TRANSIT"
+    ARRIVED_AT_PORT = "ARRIVED_AT_PORT"
+    CUSTOMS_CLEARANCE = "CUSTOMS_CLEARANCE"
+    RELEASED = "RELEASED"
+    DELIVERED = "DELIVERED"
+    OTHER = "OTHER"
+
+
+class ShipmentEventSource(enum.StrEnum):
+    IMPORTER = "IMPORTER"
+    EXPORTER = "EXPORTER"
+    CNF_AGENT = "CNF_AGENT"
+    # Reserved for a future authorized carrier or Customs integration; never set by a user.
+    OFFICIAL = "OFFICIAL"
+
+
+class ConversationKind(enum.StrEnum):
+    DIRECT = "DIRECT"
+    IMPORT_REQUEST = "IMPORT_REQUEST"
+    ASSIGNMENT = "ASSIGNMENT"
+
+
+class MessageKind(enum.StrEnum):
+    TEXT = "TEXT"
+    SYSTEM = "SYSTEM"
+    # Reserved: there is no terms/quotation table yet, so the API refuses this kind.
+    TERMS_PROPOSED = "TERMS_PROPOSED"
+    FILE = "FILE"
+
+
+class AttachmentKind(enum.StrEnum):
+    UPLOAD = "UPLOAD"
+    DOCUMENT = "DOCUMENT"

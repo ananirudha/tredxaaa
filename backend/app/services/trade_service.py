@@ -52,6 +52,7 @@ from app.schemas.trade import (
     AssignmentSummary,
     CorrectionOut,
     DocumentListOut,
+    DocumentValidationOut,
     ExporterLinkOut,
     ExporterOut,
     ExporterRequestOut,
@@ -70,9 +71,19 @@ from app.services.ai import client as ai_client
 from app.services.ai import jobs
 from app.services.payments import get_provider
 from app.services.uploads import read_file, store_upload
+from app.services.verification import engine as local_engine
 
 ACCESS_ASSIGNMENT = (AssignmentStatus.ACCEPTED, AssignmentStatus.COMPLETED)
 CLOSED_REQUEST = (ImportRequestStatus.COMPLETED, ImportRequestStatus.CANCELLED)
+
+
+def verification_engine() -> str | None:
+    """The configured AI service wins; otherwise Tradexa's built-in checks, if enabled."""
+    if ai_client.endpoint("document_verification") is not None:
+        return "external"
+    if get_settings().LOCAL_VERIFICATION_ENABLED:
+        return "local"
+    return None
 
 
 def _not_found(what: str = "Import request") -> AppError:
@@ -570,14 +581,7 @@ async def upload_document(
         if document.document_type is not kind:
             message = "A replacement must be the same document type."
             raise AppError(422, "VALIDATION_ERROR", message, {"document_type": message})
-    elif kind is not TradeDocumentType.OTHER:
-        document = await db.scalar(
-            select(TradeDocument).where(
-                TradeDocument.import_request_id == request.id,
-                TradeDocument.document_type == kind,
-                TradeDocument.removed_at.is_(None),
-            )
-        )
+    # Without replace_document_id the file is a new document: a type may have several files.
     stored = await store_upload(
         db,
         upload,
@@ -726,6 +730,9 @@ def _issue_out(
         explanation=issue["explanation"],
         source_document=issue.get("sourceDocument"),
         page=issue.get("page"),
+        kind=issue.get("kind"),
+        can_suggest=issue.get("kind") is None
+        or local_engine.suggestion_for(issue, "document") is not None,
         resolved=bool(mine) or any(r.status == "COMPLETED" for r in issue_reviews),
         corrections=[
             CorrectionOut(
@@ -826,6 +833,9 @@ async def documents_out(
                         )
                         for i in v.issues
                     ],
+                    engine=v.engine,
+                    extracted_fields=dict(v.extracted_fields or {}),
+                    notes=list(v.notes or []),
                     recorded_at=v.recorded_at,
                     job_id=v.ai_job_id,
                     job_status=job.status.value if job else None,
@@ -893,6 +903,7 @@ async def _queue_verification(
     verification = DocumentVerification(
         version_id=document.current_version_id,
         status=VerificationResult.PROCESSING,
+        engine="external",
         requested_by=user.id,
     )
     db.add(verification)
@@ -914,40 +925,148 @@ async def _queue_verification(
     return job
 
 
+async def _queue_local_run(
+    db: AsyncSession,
+    user: User,
+    request: ImportRequest,
+    documents: list[TradeDocument],
+    ip: str | None,
+) -> AiJob:
+    """One built-in run: every current file of the request is read for the cross-document
+    checks; a verification record is written for each document in `documents`."""
+    documents = [d for d in documents if d.current_version_id is not None]
+    created = [
+        DocumentVerification(
+            version_id=document.current_version_id,
+            status=VerificationResult.PROCESSING,
+            engine=local_engine.ENGINE_NAME,
+            requested_by=user.id,
+        )
+        for document in documents
+    ]
+    db.add_all(created)
+    await db.flush()
+    targets = [
+        {
+            "document_id": str(document.id),
+            "version_id": str(document.current_version_id),
+            "verification_id": str(verification.id),
+        }
+        for document, verification in zip(documents, created, strict=True)
+    ]
+    job = await jobs.enqueue(
+        db,
+        AiJobKind.DOCUMENT_VERIFICATION,
+        user,
+        entity_type="import_request",
+        entity_id=request.id,
+        payload={"engine": jobs.LOCAL, "import_request_id": str(request.id), "targets": targets},
+        ip=ip,
+    )
+    now = now_utc()
+    for verification, document in zip(created, documents, strict=True):
+        verification.ai_job_id = job.id
+        document.submitted_at = now
+    return job
+
+
+async def _running_verification(db: AsyncSession, request: ImportRequest) -> bool:
+    found = await db.scalar(
+        select(DocumentVerification.id)
+        .join(TradeDocument, TradeDocument.current_version_id == DocumentVerification.version_id)
+        .where(
+            TradeDocument.import_request_id == request.id,
+            TradeDocument.removed_at.is_(None),
+            DocumentVerification.status == VerificationResult.PROCESSING,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+def _no_engine() -> AppError:
+    return AppError(503, "AI_SERVICE_NOT_CONFIGURED", jobs.NOT_CONFIGURED["document_verification"])
+
+
 async def verify_document(
     db: AsyncSession, user: User, document_id: uuid.UUID, ip: str | None
 ) -> AiJob:
     document, request = await readable_document(db, user, document_id)
     if request.importer_id != user.id or document.removed_at is not None:
         raise _not_found("Document")
-    running = await db.scalar(
-        select(DocumentVerification.id).where(
-            DocumentVerification.version_id == document.current_version_id,
-            DocumentVerification.status == VerificationResult.PROCESSING,
+    await own_request(db, user, request.id, for_update=True)  # serialise repeated clicks
+    if await _running_verification(db, request):
+        raise AppError(409, "VERIFICATION_RUNNING", "Verification is already running.")
+    engine = verification_engine()
+    if engine == "local":
+        if document.current_version_id is None:
+            raise AppError(409, "NO_FILE", "Upload a file first.")
+        return await _queue_local_run(db, user, request, [document], ip)
+    if engine is None:
+        raise _no_engine()
+    return await _queue_verification(db, user, document, ip)
+
+
+async def document_validation(db: AsyncSession, request: ImportRequest) -> DocumentValidationOut:
+    """Only stored files count: an upload that failed or is still running never reaches here."""
+    required = await settings_service.required_trade_documents(db)
+    uploaded = set(
+        await db.scalars(
+            select(TradeDocument.document_type).where(
+                TradeDocument.import_request_id == request.id,
+                TradeDocument.removed_at.is_(None),
+                TradeDocument.current_version_id.is_not(None),
+            )
         )
     )
-    if running is not None:
-        raise AppError(409, "VERIFICATION_RUNNING", "This document is already being verified.")
-    return await _queue_verification(db, user, document, ip)
+    missing = [TRADE_DOCUMENT_LABELS[t] for t in required if t not in uploaded]
+    return DocumentValidationOut(
+        complete=not missing,
+        required_types=[TRADE_DOCUMENT_LABELS[t] for t in required],
+        uploaded_types=[TRADE_DOCUMENT_LABELS[t] for t in TradeDocumentType if t in uploaded],
+        missing_types=missing,
+        message=None
+        if not missing
+        else "Please upload all required documents before starting AI verification. "
+        f"Missing: {', '.join(missing)}.",
+    )
 
 
 async def submit_request(
     db: AsyncSession, user: User, request_id: uuid.UUID, ip: str | None
 ) -> tuple[ImportRequest, list[AiJob]]:
+    """Start AI Verification: every required type needs a stored file; one run at a time."""
     request = await own_request(db, user, request_id, for_update=True)
     if request.status in CLOSED_REQUEST:
         raise AppError(409, "IMPORT_REQUEST_CLOSED", "This import request is closed.")
-    listing = await document_list(db, request)
-    if listing.missing_types:
+    validation = await document_validation(db, request)
+    if not validation.complete:
         raise AppError(
             409,
             "DOCUMENTS_MISSING",
-            f"Upload the remaining required documents ({len(listing.missing_types)}) first.",
-            {f"documents.{t}": f"Upload the {t}." for t in listing.missing_types},
+            validation.message or "Upload the remaining required documents first.",
+            {f"documents.{t}": f"Upload the {t}." for t in validation.missing_types},
         )
+    if await _running_verification(db, request):
+        raise AppError(409, "VERIFICATION_RUNNING", "Verification is already running.")
     request.submitted_at = now_utc()
     queued: list[AiJob] = []
-    if ai_client.endpoint("document_verification") is not None:
+    engine = verification_engine()
+    if engine == "local":
+        documents = list(
+            await db.scalars(
+                select(TradeDocument)
+                .where(
+                    TradeDocument.import_request_id == request.id,
+                    TradeDocument.removed_at.is_(None),
+                    TradeDocument.current_version_id.is_not(None),
+                )
+                .order_by(TradeDocument.created_at)
+            )
+        )
+        queued.append(await _queue_local_run(db, user, request, documents, ip))
+    elif engine == "external":
+        listing = await document_list(db, request)
         for item in listing.documents:
             status = item.verification.status if item.verification else None
             if status in (None, "FAILED"):
@@ -963,7 +1082,7 @@ async def submit_request(
         ip=ip,
         entity_type="import_request",
         entity_id=request.id,
-        details={"verifications_queued": len(queued)},
+        details={"verifications_queued": len(queued), "engine": engine},
     )
     return request, queued
 
@@ -987,6 +1106,11 @@ async def _own_verification(
     return row
 
 
+def _engine_payload(verification: DocumentVerification) -> dict[str, str]:
+    """Corrections go to the engine that found the issue."""
+    return {"engine": jobs.LOCAL} if verification.engine == local_engine.ENGINE_NAME else {}
+
+
 async def suggest_correction(
     db: AsyncSession, user: User, verification_id: uuid.UUID, issue_id: str, ip: str | None
 ) -> AiJob:
@@ -997,7 +1121,11 @@ async def suggest_correction(
         user,
         entity_type="document_verification",
         entity_id=verification.id,
-        payload={"verification_id": str(verification.id), "issue_id": issue_id},
+        payload={
+            "verification_id": str(verification.id),
+            "issue_id": issue_id,
+            **_engine_payload(verification),
+        },
         ip=ip,
     )
     audit_service.record(
@@ -1048,6 +1176,7 @@ async def confirm_correction(
             "issue_id": issue_id,
             "suggestion": suggestion.result,
             "suggestion_job_id": str(suggestion.id),
+            **_engine_payload(verification),
         },
         ip=ip,
     )

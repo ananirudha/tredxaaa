@@ -19,6 +19,7 @@ from app.schemas.trade import (
     ComplaintOut,
     ConfirmCorrectionIn,
     DocumentListOut,
+    DocumentValidationOut,
     ExporterOut,
     ExporterRequestOut,
     HumanReviewIn,
@@ -36,6 +37,7 @@ from app.schemas.trade import (
 from app.services import assignment_service, feedback_service, settings_service, trade_service
 from app.services.ai import client as ai_client
 from app.services.ai import jobs
+from app.services.verification.text import ocr_available
 
 router = APIRouter(tags=["trade"])
 
@@ -47,12 +49,15 @@ async def requirements(db: DbSession) -> RequirementsOut:
     """Public: required shipment documents and what the AI services can do right now."""
     fee, currency = await trade_service.human_review_fee(db)
     required = await settings_service.required_trade_documents(db)
+    engine = trade_service.verification_engine()
     return RequirementsOut(
         required_types=[TRADE_DOCUMENT_LABELS[t] for t in required],
         all_types=[TRADE_DOCUMENT_LABELS[t] for t in TradeDocumentType],
         ports=list(PORT_LABELS.values()),
         max_file_bytes=get_settings().MAX_TRADE_DOCUMENT_BYTES,
-        verification_available=ai_client.endpoint("document_verification") is not None,
+        verification_available=engine is not None,
+        verification_engine=engine,
+        ocr_available=engine == "local" and ocr_available(),
         human_review_available=ai_client.endpoint("human_review") is not None,
         bill_of_entry_available=ai_client.endpoint("bill_of_entry") is not None,
         human_review_fee=fee,
@@ -168,6 +173,18 @@ async def list_documents(
     request_id: uuid.UUID, user: VerifiedBusiness, db: DbSession
 ) -> DocumentListOut:
     return await trade_service.document_list(
+        db, await trade_service.own_request(db, user, request_id)
+    )
+
+
+@router.get(
+    "/import-requests/{request_id}/documents/validation", response_model=DocumentValidationOut
+)
+async def validate_documents(
+    request_id: uuid.UUID, user: VerifiedBusiness, db: DbSession
+) -> DocumentValidationOut:
+    """Whether every required document type has a stored file (Start AI Verification)."""
+    return await trade_service.document_validation(
         db, await trade_service.own_request(db, user, request_id)
     )
 

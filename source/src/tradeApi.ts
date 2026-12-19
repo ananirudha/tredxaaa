@@ -2,7 +2,7 @@
 // C&F assignments, Bill of Entry, clearance stages, reviews, complaints, notifications.
 // Document types, ports and clearance stages travel as the labels shown on screen.
 
-import { apiFetch, apiFetchBlob, newIdempotencyKey, type PaymentMethod } from "./api";
+import { apiFetch, apiFetchBlob, apiUpload, newIdempotencyKey, type PaymentMethod } from "./api";
 
 export type ImportRequestStatus = "OPEN" | "IN_CLEARANCE" | "COMPLETED" | "CANCELLED";
 export type AssignmentStatus = "AWAITING_ACCEPTANCE" | "ACCEPTED" | "DECLINED" | "COMPLETED" | "CANCELLED";
@@ -31,14 +31,18 @@ export type HumanReview = {
   id: string; issue_id: string | null; status: string; fee: number; currency: string; reviewer: string | null;
   comments: string | null; corrected_result: string | null; created_at: string; job_id: string | null; job_status: string | null;
 };
+/** mismatch | missing | type | rule from Tradexa's built-in checks; null from an external service. */
+export type IssueKind = "mismatch" | "missing" | "type" | "rule";
 export type Issue = {
   id: string; field: string; extracted_value: string | null; expected_value: string | null; explanation: string;
-  source_document: string | null; page: number | null; resolved: boolean; corrections: Correction[]; human_reviews: HumanReview[];
+  source_document: string | null; page: number | null; kind: IssueKind | null; can_suggest: boolean;
+  resolved: boolean; corrections: Correction[]; human_reviews: HumanReview[];
 };
+export type ExtractedField = { label: string; value: string; page: number | null };
 export type Verification = {
   id: string; version_id: string; status: VerificationResult; identified_document_type: string | null;
-  missing_documents: string[]; issues: Issue[]; recorded_at: string; job_id: string | null;
-  job_status: JobStatus | null; job_error: string | null;
+  missing_documents: string[]; issues: Issue[]; engine: string | null; extracted_fields: Record<string, ExtractedField>;
+  notes: string[]; recorded_at: string; job_id: string | null; job_status: JobStatus | null; job_error: string | null;
 };
 export type Version = { id: string; version: number; filename: string; size: number; content_type: string; uploaded_at: string };
 export type TradeDocument = {
@@ -52,9 +56,10 @@ export type DocumentList = {
 };
 export type Requirements = {
   required_types: string[]; all_types: string[]; ports: string[]; max_file_bytes: number;
-  verification_available: boolean; human_review_available: boolean; bill_of_entry_available: boolean;
-  human_review_fee: number; currency: string;
+  verification_available: boolean; verification_engine: "external" | "local" | null; ocr_available: boolean;
+  human_review_available: boolean; bill_of_entry_available: boolean; human_review_fee: number; currency: string;
 };
+export type DocumentValidation = { complete: boolean; required_types: string[]; uploaded_types: string[]; missing_types: string[]; message: string | null };
 export type Job = {
   id: string; kind: string; status: JobStatus; attempt: number; entity_type: string | null; entity_id: string | null;
   error_code: string | null; error_message: string | null; result: Record<string, string> | null;
@@ -162,6 +167,10 @@ export const tradeApi = {
   documents: (requestId: string) => apiFetch<DocumentList>(`/api/import-requests/${requestId}/documents`),
   upload: (requestId: string, documentType: string, file: File, replaceDocumentId?: string) =>
     apiFetch<DocumentList>(`/api/import-requests/${requestId}/documents`, { method: "POST", body: form(file, { document_type: documentType, replace_document_id: replaceDocumentId }) }),
+  /** Upload with real progress (0–1); resolves only once the server has stored the file. */
+  uploadWithProgress: (requestId: string, documentType: string, file: File, onProgress: (fraction: number) => void, replaceDocumentId?: string, signal?: AbortSignal) =>
+    apiUpload<DocumentList>(`/api/import-requests/${requestId}/documents`, form(file, { document_type: documentType, replace_document_id: replaceDocumentId }), onProgress, signal),
+  validateDocuments: (requestId: string) => apiFetch<DocumentValidation>(`/api/import-requests/${requestId}/documents/validation`),
   removeDocument: (documentId: string) => apiFetch<void>(`/api/documents/${documentId}`, { method: "DELETE" }),
   versionFile: (documentId: string, versionId: string) => apiFetchBlob(`/api/documents/${documentId}/versions/${versionId}/file`),
   verify: (documentId: string) => apiFetch<Job>(`/api/documents/${documentId}/verify`, { method: "POST" }),
