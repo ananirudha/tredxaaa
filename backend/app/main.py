@@ -27,6 +27,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if settings.STORAGE_BACKEND == "local":
         settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     log.info("startup", env=settings.ENV, storage=settings.STORAGE_BACKEND)
+    if settings.is_production and settings.PAYMENT_PROVIDER == "mock":
+        log.warning(
+            "MOCK_PAYMENTS_IN_PRODUCTION",
+            message=(
+                "PAYMENT_PROVIDER=mock: registration payments succeed without collecting money. "
+                "Configure a real provider before accepting real applications."
+            ),
+        )
     yield
     await engine.dispose()
 

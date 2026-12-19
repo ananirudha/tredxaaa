@@ -90,12 +90,14 @@ app/
   main.py          app factory: middleware, routers under /api
   config.py        settings from .env (fails fast on missing or short secrets)
   db.py            async engine, one transaction per request, after-commit hooks
-  models/          users, refresh_tokens, email_otps, audit_logs
+  models/          users, refresh_tokens, email_otps, audit_logs,
+                   business_applications, application_documents, payments
   schemas/         request/response models; role code <-> display string mapping
-  routers/         auth, users, admin, health (thin)
-  services/        auth, otp, user, admin, email, audit, google_auth
+  routers/         auth, users, applications, admin, health (thin)
+  services/        auth, otp, user, admin, email, audit, google_auth, application,
+                   storage (local disk or S3), payments/ (provider interface + mock)
   core/            security (hashing, JWT, cookies), deps, errors, logging, rate_limit
-  templates/email/ otp, approved, rejected, password_reset (HTML + text)
+  templates/email/ otp, approved, rejected, password_reset, application_received
 ```
 
 - Every error response is `{"error": {"code", "message", "fields"}}`.
@@ -109,3 +111,46 @@ app/
   `RATE_LIMIT_STORAGE_URI` to a shared store such as Redis.
 - Behind a reverse proxy, keep `--proxy-headers` (as the Dockerfile does) so client IPs used
   for rate limits and audit logs are real.
+
+## Business registration
+
+After email verification the account exists with status `PENDING_VERIFICATION`. The
+registration steps are saved to `/api/applications/me` (one application per business user):
+
+| Endpoint | |
+|---|---|
+| `GET /me` | the application; creates a prefilled `DRAFT` on first call |
+| `PUT /me/personal`, `/me/business`, `/me/legal` | save a step (only while `DRAFT`) |
+| `POST/GET/DELETE /me/documents/{LICENCE,TRADE_LICENCE,ETIN,BIN}` | PDF/JPG/PNG, max 10 MB, checked by magic bytes |
+| `POST /me/payments` | pay the registration fee (`Idempotency-Key` header supported) |
+| `POST /me/submit` | needs steps 2-5 complete and a successful payment; assigns `TRX-<year>-<000001>` |
+
+Administrators read the application and its documents at
+`/api/admin/users/{id}/application[/documents/{kind}]`, and can only approve a user whose
+application is `SUBMITTED`.
+
+## Payments
+
+The registration fee comes from `REGISTRATION_FEE_MINOR` / `REGISTRATION_FEE_CURRENCY`
+(minor units: `100000` = 1,000 BDT), never from the client. Providers implement
+`app/services/payments/base.py:PaymentProvider`. Only `PAYMENT_PROVIDER=mock` exists: it
+succeeds immediately, or fails when the request sends `"simulate_failure": true`. The API
+logs `MOCK_PAYMENTS_IN_PRODUCTION` at startup when mock payments are used with `ENV=production`.
+
+### TODO: adding SSLCommerz (bKash, Nagad and cards in Bangladesh)
+
+Real collection needs an SSLCommerz merchant account (sandbox credentials are free).
+
+1. Settings: `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_SANDBOX`, and add
+   `"sslcommerz"` to `PAYMENT_PROVIDER`.
+2. `app/services/payments/sslcommerz.py`: `charge()` calls the session API
+   (`/gwprocess/v4/api.php`) with `tran_id = payment.id`, the amount from the payment row and
+   `ipn_url`, `success_url`, `fail_url`, `cancel_url`; it returns `PENDING` with the session
+   id as `provider_ref`. Return the `GatewayPageURL` to the frontend, which redirects to it.
+3. Register it in `app/services/payments/__init__.py:get_provider` (marked TODO).
+4. Add `POST /api/payments/sslcommerz/ipn`. Never trust the IPN body: call the validation
+   API (`/validator/api/validationserverAPI.php?val_id=...`) server-side, check that
+   `status` is `VALID`/`VALIDATED`, `tran_id` matches a `PENDING` payment, and amount and
+   currency equal the stored values. Only then set `SUCCEEDED`, `paid_at` and audit it.
+   Make it idempotent (a repeated IPN for a settled payment is a no-op).
+5. The success/fail redirect pages only show status; they never mark a payment paid.

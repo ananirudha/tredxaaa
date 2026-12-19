@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, Response, UploadFile, status
 
 from app.core.deps import Client, DbSession, require_roles
 from app.core.errors import AppError
@@ -11,6 +11,8 @@ from app.schemas.application import (
     ApplicationOut,
     BusinessIn,
     LegalIn,
+    PayIn,
+    PaymentOut,
     PersonalIn,
     parse_document_kind,
 )
@@ -94,6 +96,19 @@ async def download_document(kind: str, user: Applicant, db: DbSession) -> Respon
         raise AppError(404, "NOT_FOUND", "This document hasn't been uploaded.")
     stored = await application_service.read_document(application, document_kind)
     return attachment(stored.data, stored.content_type, stored.filename)
+
+
+@router.post("/me/payments", response_model=PaymentOut)
+async def pay(
+    data: PayIn,
+    user: Applicant,
+    db: DbSession,
+    client: Client,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> PaymentOut:
+    enforce("payment", ["10/minute"], f"user:{user.id}")
+    payment = await application_service.pay(db, user, data, idempotency_key, client.ip)
+    return PaymentOut.from_payment(payment)
 
 
 @router.post("/me/submit", response_model=ApplicationOut)

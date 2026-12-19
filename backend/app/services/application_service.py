@@ -23,18 +23,22 @@ from app.models import (
     ApplicationStatus,
     BusinessApplication,
     DocumentKind,
+    Payment,
     PaymentStatus,
     Role,
     User,
 )
 from app.models.application import application_reference_seq
 from app.schemas.application import (
+    DISPLAY_TO_PAYMENT_METHOD,
     ApplicationOut,
     BusinessIn,
     LegalIn,
+    PayIn,
     PersonalIn,
 )
 from app.services import audit_service, email_service
+from app.services.payments import get_provider
 from app.services.storage import StorageError, StorageNotFound, get_storage
 
 LOCKED_MESSAGE = "Your application has already been submitted."
@@ -502,3 +506,76 @@ async def submit(
         reference=app.reference,
     )
     return app
+
+
+# ---- payment ---------------------------------------------------------------------
+
+_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_.:\-]{1,64}$")
+
+
+async def pay(
+    db: AsyncSession,
+    user: User,
+    data: PayIn,
+    idempotency_key: str | None,
+    ip: str | None,
+) -> Payment:
+    settings = get_settings()
+    if idempotency_key is not None and not _IDEMPOTENCY_KEY.match(idempotency_key):
+        message = "The Idempotency-Key header must be 1-64 letters, digits or - _ . :"
+        raise AppError(400, "BAD_REQUEST", message)
+    if data.simulate_failure and settings.PAYMENT_PROVIDER != "mock":
+        raise AppError(400, "BAD_REQUEST", "simulate_failure is only available in test mode.")
+
+    # Lock first, so a repeated key arriving concurrently sees the first request's payment.
+    app = await get_or_create(db, user, ip, for_update=True)
+    if idempotency_key is not None:
+        repeated = next((p for p in app.payments if p.idempotency_key == idempotency_key), None)
+        if repeated is not None:
+            return repeated
+    if app.status is not ApplicationStatus.DRAFT:
+        raise AppError(409, "APPLICATION_LOCKED", LOCKED_MESSAGE)
+    require_complete(app)
+    if has_paid(app):
+        raise AppError(409, "ALREADY_PAID", "The registration fee has already been paid.")
+
+    provider = get_provider(settings, simulate_failure=data.simulate_failure)
+    payment = Payment(
+        application_id=app.id,
+        method=DISPLAY_TO_PAYMENT_METHOD[data.method],
+        status=PaymentStatus.PENDING,
+        amount_minor=settings.REGISTRATION_FEE_MINOR,  # never from the client
+        currency=settings.REGISTRATION_FEE_CURRENCY,
+        provider=provider.name,
+        idempotency_key=idempotency_key,
+    )
+    app.payments.append(payment)
+    await db.flush()
+
+    result = await provider.charge(payment, app)
+    payment.status = result.status
+    payment.provider_ref = result.provider_ref
+    payment.failure_reason = result.failure_reason
+    if result.status is PaymentStatus.SUCCEEDED:
+        payment.paid_at = now_utc()
+    audit_service.record(
+        db,
+        "application.payment_succeeded"
+        if result.status is PaymentStatus.SUCCEEDED
+        else "application.payment_failed"
+        if result.status is PaymentStatus.FAILED
+        else "application.payment_started",
+        actor_id=user.id,
+        target_user_id=user.id,
+        ip=ip,
+        details={
+            "application_id": str(app.id),
+            "payment_id": str(payment.id),
+            "method": payment.method.value,
+            "amount_minor": payment.amount_minor,
+            "currency": payment.currency,
+            "provider": payment.provider,
+        },
+    )
+    await db.flush()
+    return payment
