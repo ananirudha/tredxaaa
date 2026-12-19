@@ -5,7 +5,13 @@ from typing import Annotated, Literal
 from email_validator import EmailNotValidError, validate_email
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
-from app.models.enums import Role
+from app.models.enums import (
+    ClearanceDocumentType,
+    ClearanceStage,
+    PortOfEntry,
+    Role,
+    TradeDocumentType,
+)
 
 RoleDisplay = Literal["Importer", "Exporter", "C&F Agent", "Administrator", "Developer"]
 SelfRegisterRole = Literal["Importer", "Exporter", "C&F Agent"]
@@ -18,6 +24,85 @@ ROLE_TO_DISPLAY: dict[Role, RoleDisplay] = {
     Role.DEVELOPER: "Developer",
 }
 DISPLAY_TO_ROLE: dict[str, Role] = {display: role for role, display in ROLE_TO_DISPLAY.items()}
+
+
+# Trade labels, exactly as the importer and C&F screens show them.
+TRADE_DOCUMENT_LABELS: dict[TradeDocumentType, str] = {
+    TradeDocumentType.PROFORMA_INVOICE: "Proforma Invoice (PI)",
+    TradeDocumentType.PURCHASE_ORDER: "Purchase Order (PO)",
+    TradeDocumentType.LETTER_OF_CREDIT: "Letter of Credit (LC)",
+    TradeDocumentType.COMMERCIAL_INVOICE: "Commercial Invoice",
+    TradeDocumentType.PACKING_LIST: "Packing List",
+    TradeDocumentType.BILL_OF_LADING: "Bill of Lading (B/L)",
+    TradeDocumentType.CERTIFICATE_OF_ORIGIN: "Certificate of Origin (COO)",
+    TradeDocumentType.INSURANCE_CERTIFICATE: "Insurance Certificate",
+    TradeDocumentType.BIN_CERTIFICATE: "BIN Certificate",
+    TradeDocumentType.IMPORT_PERMIT: "Import Permit / NOC",
+    TradeDocumentType.OTHER: "Other",
+}
+CLEARANCE_DOCUMENT_LABELS: dict[ClearanceDocumentType, str] = {
+    ClearanceDocumentType.FINAL_BILL_OF_ENTRY: "Final Bill of Entry",
+    ClearanceDocumentType.CUSTOMS_ASSESSMENT_NOTICE: "Customs Assessment Notice",
+    ClearanceDocumentType.DUTY_PAYMENT_CHALLAN: "Duty/Tax Payment Challan",
+    ClearanceDocumentType.INSPECTION_REPORT: "Inspection Report",
+    ClearanceDocumentType.CUSTOMS_RELEASE_ORDER: "Customs Release Order",
+    ClearanceDocumentType.PORT_GATE_PASS: "Port Gate Pass",
+    ClearanceDocumentType.OTHER_SUPPORTING: "Other supporting document",
+}
+CLEARANCE_STAGE_LABELS: dict[ClearanceStage, str] = {
+    ClearanceStage.BOE_SUBMITTED: "Bill of Entry submitted to Customs",
+    ClearanceStage.ASSESSMENT_RECEIVED: "Customs assessment received",
+    ClearanceStage.DUTIES_PAID: "Duties and taxes paid",
+    ClearanceStage.PHYSICAL_INSPECTION: "Physical inspection",
+    ClearanceStage.RELEASE_ORDER_ISSUED: "Customs release order issued",
+    ClearanceStage.GATE_PASS_ISSUED: "Port gate pass issued",
+}
+PORT_LABELS: dict[PortOfEntry, str] = {
+    PortOfEntry.CHATTOGRAM: "Chattogram",
+    PortOfEntry.MONGLA: "Mongla",
+    PortOfEntry.BENAPOLE: "Benapole",
+    PortOfEntry.DHAKA_ICD: "Dhaka ICD",
+    PortOfEntry.HSIA: "Hazrat Shahjalal Airport",
+    PortOfEntry.PANGAON: "Pangaon",
+    PortOfEntry.OTHER: "Other",
+}
+
+
+def _reverse[K](labels: dict[K, str]) -> dict[str, K]:
+    return {label.lower(): code for code, label in labels.items()}
+
+
+_TRADE_DOCUMENT_BY_LABEL = _reverse(TRADE_DOCUMENT_LABELS)
+_CLEARANCE_DOCUMENT_BY_LABEL = _reverse(CLEARANCE_DOCUMENT_LABELS)
+_STAGE_BY_LABEL = _reverse(CLEARANCE_STAGE_LABELS)
+_PORT_BY_LABEL = _reverse(PORT_LABELS)
+
+
+def parse_label[K](value: str, labels: dict[str, K], codes: type[K]) -> K | None:
+    """Accept the display label (any case) or the code."""
+    text = value.strip()
+    if text.lower() in labels:
+        return labels[text.lower()]
+    try:
+        return codes(text.upper())  # type: ignore[call-arg]
+    except ValueError:
+        return None
+
+
+def trade_document_type(value: str) -> TradeDocumentType | None:
+    return parse_label(value, _TRADE_DOCUMENT_BY_LABEL, TradeDocumentType)
+
+
+def clearance_document_type(value: str) -> ClearanceDocumentType | None:
+    return parse_label(value, _CLEARANCE_DOCUMENT_BY_LABEL, ClearanceDocumentType)
+
+
+def clearance_stage(value: str) -> ClearanceStage | None:
+    return parse_label(value, _STAGE_BY_LABEL, ClearanceStage)
+
+
+def port_of_entry(value: str) -> PortOfEntry | None:
+    return parse_label(value, _PORT_BY_LABEL, PortOfEntry)
 
 
 def role_display(role: Role) -> RoleDisplay:

@@ -81,6 +81,29 @@ services:
         sync: false
       - key: PAYMENT_PROVIDER # mock only for now; the API logs a loud warning in production
         value: mock
+      - key: MAX_TRADE_DOCUMENT_BYTES
+        value: "20971520"
+      # AI services (server-side only). Leave a URL empty to show the feature as "not configured".
+      - key: DOCUMENT_VERIFICATION_URL
+        sync: false
+      - key: DOCUMENT_VERIFICATION_API_KEY
+        sync: false
+      - key: DOCUMENT_VERIFICATION_HEALTH_URL
+        sync: false
+      - key: HUMAN_REVIEW_URL
+        sync: false
+      - key: HUMAN_REVIEW_API_KEY
+        sync: false
+      - key: HUMAN_REVIEW_HEALTH_URL
+        sync: false
+      - key: BILL_OF_ENTRY_URL
+        sync: false
+      - key: BILL_OF_ENTRY_API_KEY
+        sync: false
+      - key: BILL_OF_ENTRY_HEALTH_URL
+        sync: false
+      - key: PERIODIC_CHECKS_ENABLED
+        value: "true"
       - key: SEED_ADMIN_EMAIL
         sync: false
       - key: SEED_ADMIN_PASSWORD

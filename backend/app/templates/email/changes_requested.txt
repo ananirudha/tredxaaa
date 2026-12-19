@@ -1,0 +1,10 @@
+Hello {{ name }},
+
+We reviewed your Tradexa business application{% if reference %} ({{ reference }}){% endif %} and need a little more from you before we can decide.
+
+Message from our team: {{ message }}
+{% if documents %}
+Please upload again:
+{% for d in documents %}- {{ d }}
+{% endfor %}{% endif %}
+Log in to Tradexa to update your application and submit it again. You won't be charged again.

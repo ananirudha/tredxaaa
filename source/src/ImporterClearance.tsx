@@ -1,71 +1,50 @@
 import { useCallback, useEffect, useState } from "react";
-import { ClearanceTimeline } from "./CfWorkspace";
-import { loadWorkspaceDocuments } from "./DocumentVerification";
+import { AssignmentEvents, ClearanceTimeline } from "./CfWorkspace";
+import { NewImportRequestForm } from "./DocumentVerification";
+import { FilePreview, Glyph, LegacyDataNotice, Pill } from "./clearanceUi";
 import {
-  agencyName, authorizeAgent, caseId, formatDate, getCase, listCases, readAssignmentRecord, subscribeToChanges,
-  type ClearanceCase,
-} from "./clearanceStore";
-import { FilePreview, Glyph, Pill } from "./clearanceUi";
+  ASSIGNMENT_LABELS, dismissLegacyNotice, errorText, formatDate, hasLegacyBrowserData, startPolling, tradeApi,
+  type Agent, type Assignment, type AssignmentDetail, type ComplaintCategory, type ImportRequest, type Requirements,
+} from "./tradeApi";
 
 /**
- * The importer authorizes a C&F agent for one import request. An agent already assigned to that
- * request is shown instead of being replaced, and an earlier assignment not yet linked to a
- * request is linked without asking for authorization again.
+ * The importer authorizes a C&F agent for one of their import requests. A request that already
+ * has an agent shows that assignment instead of replacing it.
  */
-export function AssignAgentModal({ agentId, agentName, importerWorkspaceId, importerName, onClose, onOpenAssignment }: {
-  agentId: string; agentName: string; importerWorkspaceId: string; importerName: string; onClose: () => void; onOpenAssignment: () => void;
+export function AssignAgentModal({ agent, initialRequestId, onClose, onOpenAssignment }: {
+  agent: Pick<Agent, "id" | "company">; initialRequestId?: string; onClose: () => void; onOpenAssignment: (assignmentId: string) => void;
 }) {
-  const [requestIds, setRequestIds] = useState<string[]>([]);
-  const [importRequestId, setImportRequestId] = useState("");
+  const [requests, setRequests] = useState<ImportRequest[]>();
+  const [requirements, setRequirements] = useState<Requirements>();
+  const [importRequestId, setImportRequestId] = useState(initialRequestId ?? "");
   const [authorized, setAuthorized] = useState(false);
-  const [existing, setExisting] = useState<ClearanceCase>();
-  const [checking, setChecking] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [done, setDone] = useState<ClearanceCase>();
-  const legacy = readAssignmentRecord();
-  // An assignment made earlier for this agent but never tied to a request keeps its authorization.
-  const carriedOver = legacy && !legacy.caseId && legacy.agentId === agentId
-    && (!legacy.importerWorkspaceId || legacy.importerWorkspaceId === importerWorkspaceId) ? legacy : undefined;
+  const [done, setDone] = useState<Assignment>();
 
   useEffect(() => {
-    loadWorkspaceDocuments(importerWorkspaceId).then((workspace) => {
-      const ids = [...new Set(workspace.documents.filter((document) => !document.removed && document.importRequestId).map((document) => document.importRequestId.trim().toUpperCase()))];
-      setRequestIds(ids);
-      setImportRequestId((current) => current || ids[0] || "");
-    }).catch(() => setRequestIds([]));
-  }, [importerWorkspaceId]);
+    tradeApi.listRequests().then((list) => {
+      const open = list.filter((item) => item.status === "OPEN" || item.status === "IN_CLEARANCE");
+      setRequests(open);
+      setImportRequestId((current) => current && open.some((item) => item.id === current) ? current : open.find((item) => !item.assignment)?.id ?? open[0]?.id ?? "");
+    }).catch((loadError: unknown) => { setRequests([]); setError(errorText(loadError)); });
+    tradeApi.requirements().then(setRequirements).catch(() => undefined);
+  }, []);
 
-  useEffect(() => {
-    const reference = importRequestId.trim();
-    if (!reference) { setExisting(undefined); return; }
-    let active = true;
-    setChecking(true);
-    getCase(caseId(importerWorkspaceId, reference))
-      .then((found) => { if (active) setExisting(found); })
-      .catch(() => { if (active) setExisting(undefined); })
-      .finally(() => { if (active) setChecking(false); });
-    return () => { active = false; };
-  }, [importRequestId, importerWorkspaceId]);
+  const request = requests?.find((item) => item.id === importRequestId);
+  const existing = request?.assignment;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
-    if (!carriedOver && !authorized) {
-      setError(`Confirm that you authorize ${agentName} for this import request.`);
-      return;
-    }
+    if (!request) { setError("Choose an import request."); return; }
+    if (!authorized) { setError(`Confirm that you authorize ${agent.company} for this import request.`); return; }
     setSaving(true);
     try {
-      const result = await authorizeAgent({
-        importerWorkspaceId, importerName, importRequestId, agentId,
-        authorizedBy: importerName,
-        authorizedAt: carriedOver?.assignedAt,
-      });
-      if (result.existing) setExisting(result.clearanceCase);
-      else setDone(result.clearanceCase);
+      setDone(await tradeApi.authorize(request.id, agent.id));
     } catch (assignError) {
-      setError(assignError instanceof Error ? assignError.message : "The agent could not be assigned.");
+      setError(errorText(assignError, "The agent could not be assigned."));
     } finally {
       setSaving(false);
     }
@@ -73,77 +52,161 @@ export function AssignAgentModal({ agentId, agentName, importerWorkspaceId, impo
 
   return <div className="modal-backdrop" onClick={onClose}>
     <form className="modal cf-assign-modal" role="dialog" aria-modal="true" aria-labelledby="cf-assign-title" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
-      <div className="modal-top"><div><span className="kicker">ASSIGN C&amp;F AGENT</span><h2 id="cf-assign-title">{agentName}</h2></div><button type="button" aria-label="Close" onClick={onClose}>×</button></div>
+      <div className="modal-top"><div><span className="kicker">ASSIGN C&amp;F AGENT</span><h2 id="cf-assign-title">{agent.company}</h2></div><button type="button" aria-label="Close" onClick={onClose}>×</button></div>
       {done ? <>
-        <div className="cf-success"><Glyph name="check" size={18}/><div><strong>Authorization sent</strong><p>{agentName} can accept import request {done.importRequestId}. Once accepted, they can see all documents you upload for it, including later ones.</p></div></div>
-        <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Close</button><button type="button" className="primary" onClick={onOpenAssignment}>View assignment</button></div>
-      </> : <>
-        <label>Import request / order reference
-          <input list="cf-request-ids" value={importRequestId} onChange={(event) => setImportRequestId(event.target.value)} placeholder="The reference used in your Document Center" required/>
-          <datalist id="cf-request-ids">{requestIds.map((id) => <option key={id} value={id}/>)}</datalist>
-        </label>
-        {checking ? <p className="cf-muted" role="status">Checking existing assignments…</p>
-          : existing ? <div className="cf-pending" role="status"><Glyph name="alert"/><div><strong>{existing.agentName} is already assigned to {existing.importRequestId}</strong><p>{existing.status === "Accepted" ? "The agent accepted on " + formatDate(existing.acceptedAt ?? existing.updatedAt) : "Waiting for the agent to accept"}. The assignment is kept as it is; nothing needs to be authorized again.</p></div></div>
-          : carriedOver ? <p className="cf-muted">You assigned {agentName} earlier. This links that assignment and its authorization to the import request above.</p>
-          : <label className="cf-confirm"><input type="checkbox" checked={authorized} onChange={(event) => setAuthorized(event.target.checked)}/>I authorize {agentName} to access the documents for this import request and to act as my C&amp;F agent for its customs clearance.</label>}
+        <div className="cf-success"><Glyph name="check" size={18}/><div><strong>{done.existing ? "Already assigned" : "Authorization sent"}</strong><p>{done.existing ? `${done.agent_company} is already assigned to ${done.import_request_reference}.` : `${agent.company} can now accept ${done.import_request_reference}. Once accepted, they can see all documents you upload for it, including later ones.`}</p></div></div>
+        <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Close</button><button type="button" className="primary" onClick={() => onOpenAssignment(done.id)}>View assignment</button></div>
+      </> : creating && requirements ? <NewImportRequestForm ports={requirements.ports} onCancel={() => setCreating(false)} onCreated={(created) => { setRequests((current) => [created, ...(current ?? [])]); setImportRequestId(created.id); setCreating(false); }}/>
+      : <>
+        {!requests ? <p className="cf-muted" role="status">Loading your import requests…</p>
+          : requests.length === 0 ? <div className="cf-pending" role="status"><Glyph name="alert"/><div><strong>No open import requests</strong><p>Create an import request first; the agent is authorized for that request only.</p></div></div>
+          : <label>Import request
+            <select value={importRequestId} onChange={(event) => { setImportRequestId(event.target.value); setAuthorized(false); }}>
+              {requests.map((item) => <option key={item.id} value={item.id}>{item.reference} · {item.title}{item.assignment ? ` (agent: ${item.assignment.agent_company})` : ""}</option>)}
+            </select>
+          </label>}
+        <button type="button" className="text-button" onClick={() => setCreating(true)} disabled={!requirements}>+ New import request</button>
+        {existing ? <div className="cf-pending" role="status"><Glyph name="alert"/><div><strong>{existing.agent_company} is already assigned to {request?.reference}</strong><p>{existing.status === "ACCEPTED" ? `The agent accepted on ${formatDate(existing.accepted_at)}` : "Waiting for the agent to accept"}. The assignment is kept as it is.</p></div></div>
+          : request && <label className="cf-confirm"><input type="checkbox" checked={authorized} onChange={(event) => setAuthorized(event.target.checked)}/>I authorize {agent.company} to access the documents for {request.reference} and to act as my C&amp;F agent for its customs clearance.</label>}
         {error && <p className="auth-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button type="button" className="secondary" onClick={onClose}>Cancel</button>
-          {existing ? <button type="button" className="primary" onClick={onOpenAssignment}>View existing assignment</button>
-            : <button type="submit" className="primary" disabled={saving || checking}>{saving ? "Assigning…" : carriedOver ? "Link assignment" : "Assign and authorize"}</button>}
+          {existing ? <button type="button" className="primary" onClick={() => onOpenAssignment(existing.id)}>View existing assignment</button>
+            : <button type="submit" className="primary" disabled={saving || !request}>{saving ? "Assigning…" : "Assign and authorize"}</button>}
         </div>
       </>}
     </form>
   </div>;
 }
 
-/** The importer's read-only view of each C&F assignment and its clearance progress. */
-export function ImporterClearanceProgress({ importerWorkspaceId, onFindAgent }: { importerWorkspaceId: string; onFindAgent: () => void }) {
-  const [cases, setCases] = useState<ClearanceCase[]>();
+const COMPLAINT_CATEGORIES: { value: ComplaintCategory; label: string }[] = [
+  { value: "SERVICE_ISSUE", label: "Service issue" },
+  { value: "DOCUMENT_ISSUE", label: "Document issue" },
+  { value: "PAYMENT_ISSUE", label: "Payment issue" },
+  { value: "FRAUD_SUSPICION", label: "Suspected fraud" },
+  { value: "OTHER", label: "Other" },
+];
+
+function ReviewForm({ assignment, onSaved }: { assignment: AssignmentDetail; onSaved: () => void }) {
+  const [rating, setRating] = useState(5);
+  const [comment, setComment] = useState("");
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  if (assignment.review) return <div className="cf-subpanel"><h3>Your review</h3><p>{"★".repeat(assignment.review.rating)}{"☆".repeat(5 - assignment.review.rating)} · {formatDate(assignment.review.created_at)}</p>{assignment.review.comment && <p>{assignment.review.comment}</p>}{assignment.review.hidden && <p className="cf-muted">This review is hidden by Tradexa moderation.</p>}</div>;
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try { await tradeApi.review(assignment.id, rating, comment.trim()); onSaved(); } catch (saveError) { setError(errorText(saveError)); } finally { setSaving(false); }
+  };
+  return <form className="cf-subpanel" onSubmit={submit}><h3>Rate {assignment.agent_company}</h3>
+    <div className="trade-rating" role="radiogroup" aria-label="Rating">{[1, 2, 3, 4, 5].map((value) => <button type="button" key={value} role="radio" aria-checked={rating === value} className={value <= rating ? "on" : ""} onClick={() => setRating(value)}>★</button>)}</div>
+    <label>Comment (optional)<textarea rows={3} value={comment} onChange={(event) => setComment(event.target.value)} maxLength={2000}/></label>
+    {error && <p className="auth-error" role="alert">{error}</p>}
+    <button className="primary" disabled={saving}>{saving ? "Saving…" : "Submit review"}</button>
+  </form>;
+}
+
+function ComplaintForm({ assignment, onClose }: { assignment: AssignmentDetail; onClose: () => void }) {
+  const [category, setCategory] = useState<ComplaintCategory>("SERVICE_ISSUE");
+  const [description, setDescription] = useState("");
+  const [dispute, setDispute] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [sent, setSent] = useState(false);
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await tradeApi.fileComplaint({ category, description: description.trim(), assignment_id: assignment.id, import_request_id: assignment.import_request_id, is_dispute: dispute });
+      setSent(true);
+    } catch (saveError) {
+      setError(errorText(saveError));
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (sent) return <div className="cf-subpanel"><p className="profile-saved" role="status">Complaint sent to the Tradexa team. You'll get a notification when it's reviewed.</p><button className="secondary" onClick={onClose}>Close</button></div>;
+  return <form className="cf-subpanel" onSubmit={submit}><h3>Report a problem</h3>
+    <label>Category<select value={category} onChange={(event) => setCategory(event.target.value as ComplaintCategory)}>{COMPLAINT_CATEGORIES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+    <label>What happened?<textarea rows={4} value={description} onChange={(event) => setDescription(event.target.value)} minLength={10} maxLength={4000} required/></label>
+    <label className="cf-confirm"><input type="checkbox" checked={dispute} onChange={(event) => setDispute(event.target.checked)}/>This is a dispute with the agent</label>
+    {error && <p className="auth-error" role="alert">{error}</p>}
+    <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={saving || description.trim().length < 10}>{saving ? "Sending…" : "Send to Tradexa"}</button></div>
+  </form>;
+}
+
+function AssignmentCard({ summary, onChange }: { summary: Assignment; onChange: () => void }) {
+  const [detail, setDetail] = useState<AssignmentDetail>();
   const [preview, setPreview] = useState<{ file: Blob; name: string }>();
+  const [complaint, setComplaint] = useState(false);
+  const [activity, setActivity] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try { setDetail(await tradeApi.assignment(summary.id)); } catch (loadError) { setError(errorText(loadError)); }
+  }, [summary.id]);
+  useEffect(() => { void load(); }, [load, summary.updated_at]);
+
+  const cancel = async () => {
+    const reason = window.prompt(`Cancel the assignment of ${summary.agent_company}? Tell them why.`, "");
+    if (reason === null) return;
+    if (reason.trim().length < 3) { setError("Give a short reason for cancelling."); return; }
+    setBusy(true);
+    try { await tradeApi.cancelAssignment(summary.id, reason.trim()); onChange(); } catch (cancelError) { setError(errorText(cancelError)); } finally { setBusy(false); }
+  };
+
+  const item = detail ?? summary;
+  const finalized = item.bill_of_entry === "finalized";
+  const tone = item.status === "COMPLETED" || item.status === "ACCEPTED" ? "green" : item.status === "AWAITING_ACCEPTANCE" ? "amber" : "slate";
+  return <section className="panel cf-importer-case" id={`assignment-${summary.id}`}>
+    <div className="cf-step-head"><div><span className="kicker">IMPORT REQUEST {item.import_request_reference}</span><h2>{item.agent_company}</h2><p>{item.import_request_title} · authorized {formatDate(item.authorized_at)}{item.accepted_at ? ` · accepted ${formatDate(item.accepted_at)}` : ""}</p></div>
+      <Pill tone={tone}>{ASSIGNMENT_LABELS[item.status]}</Pill></div>
+    {item.status === "DECLINED" && <div className="verification-alert">The agent declined{item.decline_reason ? `: ${item.decline_reason}` : "."} You can authorize another agent for this request.</div>}
+    {item.status === "CANCELLED" && <div className="verification-alert">Cancelled{item.cancel_reason ? `: ${item.cancel_reason}` : "."}</div>}
+    {error && <div className="verification-alert" role="alert">{error}</div>}
+    <div className="cf-importer-summary">
+      <div><span>Your documents</span><strong>{item.status === "ACCEPTED" || item.status === "COMPLETED" ? "Shared with agent" : item.status === "AWAITING_ACCEPTANCE" ? "Shared once accepted" : "Not shared"}</strong></div>
+      <div><span>Bill of Entry</span><strong>{finalized ? "Finalized by agent" : item.bill_of_entry === "draft" ? "In preparation" : "Not started"}</strong></div>
+      <div><span>Customs clearance</span><strong>{item.latest_stage ?? "Not started"}</strong></div>
+    </div>
+    {detail && (detail.status === "ACCEPTED" || detail.status === "COMPLETED") && <ClearanceTimeline detail={detail} onPreview={setPreview}/>}
+    {detail?.status === "COMPLETED" && <ReviewForm assignment={detail} onSaved={() => { void load(); onChange(); }}/>}
+    {detail && complaint && <ComplaintForm assignment={detail} onClose={() => setComplaint(false)}/>}
+    {activity && <AssignmentEvents assignmentId={summary.id}/>}
+    <div className="verification-row-actions">
+      <button className="text-button" onClick={() => setActivity(!activity)}>{activity ? "Hide activity" : "Activity"}</button>
+      {!complaint && item.status !== "DECLINED" && <button className="text-button" onClick={() => setComplaint(true)}>Report a problem</button>}
+      {(item.status === "AWAITING_ACCEPTANCE" || item.status === "ACCEPTED") && <button className="text-button" disabled={busy} onClick={() => void cancel()}>Cancel assignment</button>}
+    </div>
+    <p className="cf-muted">Customs submission and release are handled by your C&amp;F agent through the official Customs system. Tradexa shows the updates and documents they record.</p>
+    {preview && <FilePreview file={preview.file} name={preview.name} onClose={() => setPreview(undefined)}/>}
+  </section>;
+}
+
+/** The importer's view of each C&F assignment and its clearance progress. */
+export function ImporterClearanceProgress({ onFindAgent, focusAssignmentId }: { onFindAgent: () => void; focusAssignmentId?: string }) {
+  const [assignments, setAssignments] = useState<Assignment[]>();
+  const [error, setError] = useState("");
+  const [legacy, setLegacy] = useState(false);
 
   const reload = useCallback(async () => {
-    try {
-      setCases((await listCases()).filter((item) => item.importerWorkspaceId === importerWorkspaceId));
-      setError("");
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Clearance progress could not be loaded.");
-    }
-  }, [importerWorkspaceId]);
-
+    try { setAssignments(await tradeApi.assignments()); setError(""); } catch (loadError) { setError(errorText(loadError, "Clearance progress could not be loaded.")); }
+  }, []);
+  useEffect(() => { void reload(); return startPolling(() => void reload()); }, [reload]);
+  useEffect(() => { void hasLegacyBrowserData().then(setLegacy); }, []);
   useEffect(() => {
-    void reload();
-    return subscribeToChanges(() => void reload());
-  }, [reload]);
+    if (focusAssignmentId && assignments) document.getElementById(`assignment-${focusAssignmentId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [focusAssignmentId, assignments]);
 
+  const notice = legacy && <LegacyDataNotice onDismiss={() => { dismissLegacyNotice(); setLegacy(false); }}/>;
   if (error) return <div className="verification-alert" role="alert">{error}</div>;
-  if (!cases) return <p className="verification-empty" role="status">Loading clearance progress…</p>;
-  if (cases.length === 0) {
-    const earlier = readAssignmentRecord();
-    const unlinked = earlier && !earlier.caseId && (!earlier.importerWorkspaceId || earlier.importerWorkspaceId === importerWorkspaceId) ? earlier : undefined;
-    return <section className="verification-next-step cf-importer-empty"><div><span className="eyebrow">ASSIGNED C&amp;F AGENT</span>
-      {unlinked
-        ? <><h2>You assigned {unlinked.agentName ?? agencyName(unlinked.agentId)}</h2><p>This assignment is kept. Link it to an import request from Find C&amp;F Agents so the agent can access that request's documents; you won't need to authorize again.</p></>
-        : <><h2>No C&amp;F agent is linked to an import request yet</h2><p>Assign and authorize an agent from Find C&amp;F Agents. Progress from your agent will appear here.</p></>}
-    </div><button className="primary" onClick={onFindAgent}>{unlinked ? "Link to an import request" : "Find C&F Agent"}</button></section>;
+  if (!assignments) return <p className="verification-empty" role="status">Loading clearance progress…</p>;
+  if (assignments.length === 0) {
+    return <>{notice}<section className="verification-next-step cf-importer-empty"><div><span className="eyebrow">ASSIGNED C&amp;F AGENT</span>
+      <h2>No C&amp;F agent is linked to an import request yet</h2><p>Assign and authorize an agent from Find C&amp;F Agents. Progress from your agent will appear here.</p>
+    </div><button className="primary" onClick={onFindAgent}>Find C&amp;F Agent</button></section></>;
   }
-
-  return <>
-    {cases.map((item) => {
-      const finalized = item.drafts[item.drafts.length - 1]?.kind === "Finalized";
-      return <section className="panel cf-importer-case" key={item.id}>
-        <div className="cf-step-head"><div><span className="kicker">IMPORT REQUEST {item.importRequestId}</span><h2>{item.agentName}</h2><p>Authorized {formatDate(item.authorizedAt)}{item.acceptedAt ? ` · accepted ${formatDate(item.acceptedAt)}` : ""}</p></div>
-          <Pill tone={item.status === "Accepted" ? "green" : "amber"}>{item.status}</Pill></div>
-        <div className="cf-importer-summary">
-          <div><span>Your documents</span><strong>{item.status === "Accepted" ? "Shared with agent" : "Shared once accepted"}</strong></div>
-          <div><span>Bill of Entry</span><strong>{finalized ? "Finalized by agent" : item.drafts.length ? "In preparation" : "Not started"}</strong></div>
-          <div><span>Customs clearance</span><strong>{item.statusUpdates.length ? item.statusUpdates[item.statusUpdates.length - 1].stage : "Not started"}</strong></div>
-        </div>
-        <ClearanceTimeline clearanceCase={item} onPreview={setPreview}/>
-        <p className="cf-muted">Customs submission and release are handled by your C&amp;F agent through the official Customs system. Tradexa shows the updates and documents they record.</p>
-      </section>;
-    })}
-    {preview && <FilePreview file={preview.file} name={preview.name} onClose={() => setPreview(undefined)}/>}
-  </>;
+  return <>{notice}{assignments.map((item) => <AssignmentCard key={item.id} summary={item} onChange={() => void reload()}/>)}</>;
 }

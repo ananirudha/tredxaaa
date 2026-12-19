@@ -6,6 +6,7 @@ from datetime import date, datetime
 from sqlalchemy import (
     CHAR,
     BigInteger,
+    CheckConstraint,
     Enum,
     ForeignKey,
     Index,
@@ -17,11 +18,19 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import CITEXT
+from sqlalchemy.dialects.postgresql import CITEXT, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, utcnow
-from app.models.enums import ApplicationStatus, DocumentKind, PaymentMethod, PaymentStatus, Role
+from app.models.enums import (
+    ApplicationStatus,
+    DocumentKind,
+    PaymentMethod,
+    PaymentPurpose,
+    PaymentStatus,
+    ReviewDecision,
+    Role,
+)
 
 # Application references (TRX-<year>-<000001>) come from this sequence, never from max()+1.
 application_reference_seq = Sequence("application_reference_seq", metadata=Base.metadata)
@@ -72,6 +81,7 @@ class BusinessApplication(TimestampMixin, Base):
 
     # Review
     submitted_at: Mapped[datetime | None]
+    resubmitted_at: Mapped[datetime | None]
     reviewed_at: Mapped[datetime | None]
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
@@ -89,6 +99,27 @@ class BusinessApplication(TimestampMixin, Base):
         cascade="all, delete-orphan",
         order_by="Payment.created_at",
         lazy="selectin",
+    )
+
+
+class ApplicationReview(Base):
+    """Append-only decision history. The application keeps the latest decision as well."""
+
+    __tablename__ = "application_reviews"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    application_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("business_applications.id", ondelete="CASCADE"), index=True
+    )
+    decision: Mapped[ReviewDecision] = mapped_column(Enum(ReviewDecision, name="review_decision"))
+    note: Mapped[str | None] = mapped_column(String(2000))
+    requested_documents: Mapped[list[str] | None] = mapped_column(JSONB)
+    requested_steps: Mapped[list[int] | None] = mapped_column(JSONB)
+    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(), default=utcnow, index=True
     )
 
 
@@ -124,17 +155,44 @@ class Payment(TimestampMixin, Base):
             unique=True,
             postgresql_where=text("status = 'SUCCEEDED'"),
         ),
+        Index(
+            "uq_payments_one_succeeded_per_human_review",
+            "human_review_request_id",
+            unique=True,
+            postgresql_where=text("status = 'SUCCEEDED'"),
+        ),
         UniqueConstraint(
             "application_id",
             "idempotency_key",
             name="uq_payments_application_id_idempotency_key",
         ),
+        CheckConstraint(
+            "(purpose = 'REGISTRATION' AND application_id IS NOT NULL"
+            " AND human_review_request_id IS NULL)"
+            " OR (purpose = 'HUMAN_REVIEW' AND human_review_request_id IS NOT NULL"
+            " AND application_id IS NULL)",
+            name="one_target",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    application_id: Mapped[uuid.UUID] = mapped_column(
+    purpose: Mapped[PaymentPurpose] = mapped_column(
+        Enum(PaymentPurpose, name="payment_purpose"),
+        default=PaymentPurpose.REGISTRATION,
+        server_default=PaymentPurpose.REGISTRATION.value,
+        index=True,
+    )
+    application_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("business_applications.id", ondelete="CASCADE"), index=True
     )
+    human_review_request_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("human_review_requests.id", ondelete="RESTRICT"), index=True
+    )
+    payer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    # True when taken by the mock provider: no money moved, never counted as revenue.
+    is_test: Mapped[bool] = mapped_column(default=False, server_default="false")
     method: Mapped[PaymentMethod] = mapped_column(Enum(PaymentMethod, name="payment_method"))
     status: Mapped[PaymentStatus] = mapped_column(
         Enum(PaymentStatus, name="payment_status"), default=PaymentStatus.PENDING
@@ -147,4 +205,4 @@ class Payment(TimestampMixin, Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(64))
     paid_at: Mapped[datetime | None]
 
-    application: Mapped[BusinessApplication] = relationship(back_populates="payments")
+    application: Mapped[BusinessApplication | None] = relationship(back_populates="payments")

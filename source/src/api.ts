@@ -24,12 +24,19 @@ export type ApiUser = {
 export type TokenResponse = { access_token: string; token_type: "bearer"; expires_in: number; user: ApiUser };
 export type OtpRequiredResponse = { otp_required: true; email: string };
 export type LoginResponse = TokenResponse | OtpRequiredResponse;
-export type ApplicationStatus = "DRAFT" | "SUBMITTED" | "APPROVED" | "REJECTED";
+export type ApplicationStatus = "DRAFT" | "SUBMITTED" | "APPROVED" | "REJECTED" | "CHANGES_REQUESTED";
+export type AccountStatus = "ACTIVE" | "SUSPENDED" | "DEACTIVATED";
 export type AdminUser = ApiUser & {
   created_at: string;
   is_active: boolean;
+  account_status: AccountStatus;
+  last_login_at: string | null;
+  email_verified: boolean;
+  application_id: string | null;
   application_status: ApplicationStatus | null;
   application_reference: string | null;
+  import_request_count: number;
+  assignment_count: number;
 };
 export type AdminUserPage = { items: AdminUser[]; total: number; page: number; size: number };
 
@@ -96,9 +103,17 @@ export type Application = {
   fee_amount: number;
   fee_currency: string;
   submitted_at: string | null;
+  resubmitted_at: string | null;
   reviewed_at: string | null;
   review_note: string | null;
+  /** Document kinds this account type must upload (from the administrator's settings). */
+  required_documents: DocumentKind[];
+  review_sla_hours: number;
+  /** Set while the status is CHANGES_REQUESTED. */
+  changes_requested: ChangesRequested | null;
 };
+export type ChangesRequested = { message: string; documents: DocumentKind[]; steps: number[]; requested_at: string };
+export type ApplicationRequirements = { required_documents: Record<string, DocumentKind[]>; fee_amount: number; fee_currency: string; review_sla_hours: number };
 export type AdminApplication = Application & {
   user_id: string;
   reviewed_by: string | null;
@@ -269,19 +284,8 @@ export const usersApi = {
   },
 };
 
-export const adminApi = {
-  listUsers: (params: { status?: VerificationState; role?: Role; q?: string; page?: number; size?: number }) => {
-    const query = new URLSearchParams();
-    Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); });
-    return apiFetch<AdminUserPage>(`/api/admin/users?${query}`);
-  },
-  application: (id: string) => apiFetch<AdminApplication>(`/api/admin/users/${id}/application`),
-  document: (id: string, kind: DocumentKind) => apiFetchBlob(`/api/admin/users/${id}/application/documents/${kind}`),
-  approve: (id: string) => apiFetch<AdminUser>(`/api/admin/users/${id}/approve`, { method: "POST" }),
-  reject: (id: string, reason: string) => apiFetch<AdminUser>(`/api/admin/users/${id}/reject`, { method: "POST", body: { reason } }),
-};
-
 export const applicationsApi = {
+  requirements: () => apiFetch<ApplicationRequirements>("/api/applications/requirements", { auth: false }),
   me: () => apiFetch<Application>("/api/applications/me"),
   savePersonal: (body: PersonalStep) => apiFetch<Application>("/api/applications/me/personal", { method: "PUT", body }),
   saveBusiness: (body: BusinessStep) => apiFetch<Application>("/api/applications/me/business", { method: "PUT", body }),

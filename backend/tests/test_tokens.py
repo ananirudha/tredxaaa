@@ -3,7 +3,7 @@ import jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuditLog, RefreshToken
+from app.models import AccountStatus, AuditLog, RefreshToken
 from tests.conftest import bearer, login, make_user
 
 
@@ -114,6 +114,6 @@ async def test_me_requires_valid_token(client: httpx.AsyncClient, db: AsyncSessi
 async def test_inactive_user_token_rejected(client: httpx.AsyncClient, db: AsyncSession) -> None:
     user = await make_user(db)
     token = (await login(client))["access_token"]
-    user.is_active = False
+    user.account_status = AccountStatus.DEACTIVATED
     await db.commit()
     assert (await client.get("/api/auth/me", headers=bearer(token))).status_code == 401

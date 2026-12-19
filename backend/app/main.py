@@ -1,5 +1,8 @@
 """FastAPI app factory."""
 
+import asyncio
+import contextlib
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -17,7 +20,18 @@ from app.core.logging import (
 )
 from app.core.rate_limit import limiter
 from app.db import engine
-from app.routers import admin, applications, auth, health, users
+from app.routers import (
+    admin,
+    applications,
+    assignments,
+    auth,
+    health,
+    notifications,
+    trade,
+    users,
+)
+from app.services.ai.jobs import timeout_stale_jobs
+from app.services.periodic import periodic_checks
 
 
 @asynccontextmanager
@@ -35,7 +49,17 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
                 "Configure a real provider before accepting real applications."
             ),
         )
+    stale = await timeout_stale_jobs()
+    if stale:
+        log.warning("ai_jobs_timed_out_at_startup", count=stale)
+    checks: asyncio.Task[None] | None = None
+    if settings.PERIODIC_CHECKS_ENABLED and settings.ENV != "test":
+        checks = asyncio.create_task(periodic_checks(settings.PERIODIC_CHECK_SECONDS))
     yield
+    if checks is not None:
+        checks.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await checks
     await engine.dispose()
 
 
@@ -61,6 +85,9 @@ def create_app() -> FastAPI:
         users.router,
         applications.router,
         admin.router,
+        notifications.router,
+        trade.router,
+        assignments.router,
     ):
         app.include_router(router, prefix="/api")
 
@@ -78,7 +105,14 @@ def create_app() -> FastAPI:
         max_bytes=settings.MAX_BODY_BYTES,
         # Document uploads: the file limit plus room for the multipart envelope.
         overrides=[
-            ("POST", "/api/applications/me/documents/", settings.MAX_DOCUMENT_BYTES + 64 * 1024)
+            ("POST", "/api/applications/me/documents/", settings.MAX_DOCUMENT_BYTES + 64 * 1024),
+            (
+                "POST",
+                re.compile(
+                    r"/api/(import-requests/[^/]+/documents|assignments/[^/]+/clearance-documents)$"
+                ),
+                settings.MAX_TRADE_DOCUMENT_BYTES + 64 * 1024,
+            ),
         ],
     )
     app.add_middleware(SecurityHeadersMiddleware, hsts=settings.is_production)

@@ -2,7 +2,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuditLog, RefreshToken
+from app.models import AccountStatus, AuditLog, RefreshToken
 from tests.conftest import PASSWORD, Mailbox, bearer, login, make_user
 
 
@@ -30,7 +30,7 @@ async def test_forgot_password_rejects_unregistered_email(
 async def test_forgot_password_rejects_deactivated_account(
     client: httpx.AsyncClient, db: AsyncSession, mailbox: Mailbox
 ) -> None:
-    await make_user(db, is_active=False)
+    await make_user(db, account_status=AccountStatus.DEACTIVATED)
     response = await client.post("/api/auth/password/forgot", json={"email": "user@example.com"})
     assert response.status_code == 404
     assert mailbox.count("user@example.com") == 0

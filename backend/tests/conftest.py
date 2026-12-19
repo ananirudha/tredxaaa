@@ -4,7 +4,8 @@ test, captured email instead of SMTP."""
 import os
 import secrets
 import tempfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,7 @@ from app.models import (  # noqa: E402
     VerificationStatus,
 )
 from app.services import email_service  # noqa: E402
+from app.services.ai import client as ai_client  # noqa: E402
 from app.services.email_service import OutgoingEmail  # noqa: E402
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -221,3 +223,39 @@ async def make_application(
     db.add(application)
     await db.commit()
     return application
+
+
+@dataclass
+class FakeServices:
+    """Answers AI calls by URL; records each request."""
+
+    routes: dict[tuple[str, str], Callable[[httpx.Request], httpx.Response]] = field(
+        default_factory=dict
+    )
+    calls: list[httpx.Request] = field(default_factory=list)
+
+    def on(self, method: str, url: str, status: int = 200, body: Any = None) -> None:
+        self.routes[(method, url)] = lambda _: httpx.Response(status, json=body)
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append(request)
+        key = (request.method, str(request.url))
+        if key not in self.routes:
+            return httpx.Response(404, json={"detail": "no route"})
+        return self.routes[key](request)
+
+
+VERIFY_URL = "http://ai.test/verify"
+REVIEW_URL = "http://ai.test/review"
+BOE_URL = "http://ai.test/boe"
+
+
+@pytest.fixture
+def ai(monkeypatch: pytest.MonkeyPatch, settings: Any) -> FakeServices:
+    fake = FakeServices()
+    monkeypatch.setattr(settings, "AI_JOBS_INLINE", True)
+    monkeypatch.setattr(settings, "DOCUMENT_VERIFICATION_URL", VERIFY_URL)
+    monkeypatch.setattr(settings, "HUMAN_REVIEW_URL", REVIEW_URL)
+    monkeypatch.setattr(settings, "BILL_OF_ENTRY_URL", BOE_URL)
+    monkeypatch.setattr(ai_client, "transport", httpx.MockTransport(fake.handler))
+    return fake

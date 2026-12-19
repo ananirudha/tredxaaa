@@ -1,13 +1,23 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CfWorkspace } from "./CfWorkspace";
 import { DocumentVerification } from "./DocumentVerification";
 import { AssignAgentModal, ImporterClearanceProgress } from "./ImporterClearance";
-import { caseId, getCase, readAssignmentRecord } from "./clearanceStore";
-import { AdminDashboard, BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
+import { AdminAI, AdminAudit, AdminConfig, AdminOverview, AdminReports, AdminTrades, AdminUsers, AdminVerification } from "./admin";
+import { errorText, formatDate, notificationsApi, startPolling, tradeApi, type Agent, type ExporterRequest, type Notification, type NotificationPreference } from "./tradeApi";
+import { BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
 import { emailError, personNameError } from "./validation";
 import { applicationsApi, authApi, isOtpRequired, usersApi, type ApplicationStatus, type Role, type TokenResponse } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
-type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Admin" | "Verification Status";
+type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Verification Status" | "BuyerRequests"
+  | "AdminOverview" | "AdminUsers" | "AdminVerification" | "AdminTrades" | "AdminReports" | "AdminAI" | "AdminAudit" | "AdminConfig";
+/** Optional record to open on the page being navigated to (from notifications and cross-links). */
+type Focus = { id?: string; requestId?: string; action?: string };
+const PAGES: Page[] = ["Overview", "Marketplace", "Agents", "Orders", "Documents", "Clearance", "Shipments", "Messages", "Notifications", "Compliance", "Settings", "Business Verification", "Renewal", "Verification Status", "BuyerRequests", "AdminOverview", "AdminUsers", "AdminVerification", "AdminTrades", "AdminReports", "AdminAI", "AdminAudit", "AdminConfig"];
+function pageFromLink(page: string | undefined): Page {
+  if (page === "Dashboard") return "Overview";
+  if (page === "Registration") return "Business Verification";
+  return PAGES.includes(page as Page) ? page as Page : "Notifications";
+}
 
 type GoogleIdentityResponse = { credential?: string };
 type GoogleIdentityClient = {
@@ -109,7 +119,7 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
   ],
   Exporter: [
     { label: "Overview", page: "Overview", icon: "grid" }, { label: "My Products", page: "Orders", icon: "box" },
-    { label: "Find Importers", page: "Marketplace", icon: "search" }, { label: "Buyer Requests", page: "Orders", icon: "file" },
+    { label: "Find Importers", page: "Marketplace", icon: "search" }, { label: "Buyer Requests", page: "BuyerRequests", icon: "file" },
     { label: "Quotations", page: "Orders", icon: "file" }, { label: "Document Center", page: "Documents", icon: "file" },
     { label: "Find C&F Agents", page: "Agents", icon: "users" }, { label: "C&F Coordination", page: "Clearance", icon: "shield" },
     { label: "Shipment Tracking", page: "Shipments", icon: "truck" },
@@ -118,7 +128,7 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Annual Renewal", page: "Renewal", icon: "file" },
   ],
   "C&F Agent": [
-    { label: "Overview", page: "Overview", icon: "grid" }, { label: "My Assignments", page: "Orders", icon: "box" },
+    { label: "Overview", page: "Overview", icon: "grid" },
     { label: "Clearance Management", page: "Clearance", icon: "shield" }, { label: "Document Review", page: "Documents", icon: "file" },
     { label: "Client Management", page: "Marketplace", icon: "users" }, { label: "Shipment Tracking", page: "Shipments", icon: "truck" },
     { label: "Messages", page: "Messages", icon: "chat" },
@@ -126,11 +136,10 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Annual Renewal", page: "Renewal", icon: "file" },
   ],
   Administrator: [
-    { label: "Overview", page: "Overview", icon: "grid" }, { label: "User Management", page: "Marketplace", icon: "users" },
-    { label: "Business Verification", page: "Documents", icon: "shield" }, { label: "Trade Monitoring", page: "Orders", icon: "box" },
-    { label: "Reports & Analytics", page: "Shipments", icon: "truck" }, { label: "AI System Monitoring", page: "Compliance", icon: "sparkle" },
-    { label: "Audit Logs", page: "Messages", icon: "file" },
-    { label: "Application Admin", page: "Admin", icon: "shield" },
+    { label: "Overview", page: "AdminOverview", icon: "grid" }, { label: "User Management", page: "AdminUsers", icon: "users" },
+    { label: "Business Verification", page: "AdminVerification", icon: "shield" }, { label: "Trade Monitoring", page: "AdminTrades", icon: "box" },
+    { label: "Reports & Analytics", page: "AdminReports", icon: "file" }, { label: "AI System Monitoring", page: "AdminAI", icon: "sparkle" },
+    { label: "Audit Logs", page: "AdminAudit", icon: "file" }, { label: "Configuration", page: "AdminConfig", icon: "settings" },
   ],
   Developer: [
     { label: "Overview", page: "Overview", icon: "grid" }, { label: "Marketplace", page: "Marketplace", icon: "search" },
@@ -139,7 +148,7 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Shipments", page: "Shipments", icon: "truck" }, { label: "Messages", page: "Messages", icon: "chat" },
     { label: "Compliance", page: "Compliance", icon: "shield" }, { label: "Business Verification", page: "Business Verification", icon: "shield" },
     { label: "Verification Status", page: "Verification Status", icon: "shield" }, { label: "Renewal", page: "Renewal", icon: "file" },
-    { label: "Application Admin", page: "Admin", icon: "shield" },
+    { label: "Application Admin", page: "AdminVerification", icon: "shield" },
   ],
 };
 
@@ -160,14 +169,14 @@ function Badge({ tone = "blue", children }: { tone?: string; children: React.Rea
   return <span className={`badge ${tone}`}><span className="badge-dot"/>{children}</span>;
 }
 
-function Header({ role, userName, photo, onMenu, onNavigate }: { role: Role; userName: string; photo: string; onMenu: () => void; onNavigate: (page: Page) => void }) {
+function Header({ role, userName, photo, unread, onMenu, onNavigate }: { role: Role; userName: string; photo: string; unread: number; onMenu: () => void; onNavigate: (page: Page) => void }) {
   const initials = userName.split(" ").filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "TX";
   return <header className="topbar">
     <button className="mobile-menu" onClick={onMenu}><Icon name="grid"/></button>
     <div className="searchbox"><Icon name="search" size={17}/><input placeholder="Search shipments, orders, documents..."/><kbd>⌘ K</kbd></div>
     <div className="top-actions">
-      <button className="icon-button" title="Messages" aria-label="Open messages" onClick={() => onNavigate("Messages")}><Icon name="chat"/><span className="tiny-dot"/></button>
-      <button className="icon-button" title="Notifications" aria-label="Open notifications" onClick={() => onNavigate("Notifications")}><Icon name="bell"/><span className="tiny-dot"/></button>
+      <button className="icon-button" title="Messages" aria-label="Open messages" onClick={() => onNavigate("Messages")}><Icon name="chat"/></button>
+      <button className="icon-button" title="Notifications" aria-label={unread ? `Open notifications (${unread} unread)` : "Open notifications"} onClick={() => onNavigate("Notifications")}><Icon name="bell"/>{unread > 0 && <span className="tiny-dot"/>}</button>
       <div className="profile-wrap">
         <div className="profile">
           {photo ? <img className="avatar profile-photo" src={photo} alt="Profile"/> : <div className="avatar">{initials}</div>}<div><strong>{userName}</strong><span>{role}</span></div>
@@ -179,17 +188,17 @@ function Header({ role, userName, photo, onMenu, onNavigate }: { role: Role; use
 
 const developerViewRoles: Role[] = ["Developer", "Importer", "Exporter", "C&F Agent"];
 
-function Sidebar({ role, page, setPage, open, close, onLogout, onViewAs }: { role: Role; page: Page; setPage: (p: Page) => void; open: boolean; close: () => void; onLogout: () => void; onViewAs?: (role: Role) => void }) {
+function Sidebar({ role, page, setPage, open, close, onLogout, onViewAs, unread }: { role: Role; page: Page; setPage: (p: Page) => void; open: boolean; close: () => void; onLogout: () => void; onViewAs?: (role: Role) => void; unread: number }) {
   return <aside className={`sidebar ${open ? "open" : ""}`}>
     <button className="logo" onClick={() => setPage("Overview")}><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></button>
     {onViewAs
       ? <label className="workspace-label workspace-switch"><span>VIEW DASHBOARD AS</span><select value={role} onChange={(event) => { onViewAs(event.target.value as Role); close(); }}>{developerViewRoles.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
       : <div className="workspace-label"><span>WORKSPACE</span><strong>{role}</strong></div>}
     <nav>
-      {roleNavigation[role].map((item, i) => <button key={i} className={page === item.page ? "active" : ""} onClick={() => { setPage(item.page); close(); }}><Icon name={item.icon}/><span>{item.label}</span>{item.label === "Messages" && <em>3</em>}</button>)}
+      {roleNavigation[role].map((item, i) => <button key={i} className={page === item.page ? "active" : ""} onClick={() => { setPage(item.page); close(); }}><Icon name={item.icon}/><span>{item.label}</span></button>)}
     </nav>
     <div className="sidebar-bottom">
-      <button className={page === "Notifications" ? "active" : ""} onClick={() => { setPage("Notifications"); close(); }}><Icon name="bell"/><span>Notifications</span><em>5</em></button>
+      <button className={page === "Notifications" ? "active" : ""} onClick={() => { setPage("Notifications"); close(); }}><Icon name="bell"/><span>Notifications</span>{unread > 0 && <em>{unread > 99 ? "99+" : unread}</em>}</button>
       <button className={page === "Settings" ? "active" : ""} onClick={() => { setPage("Settings"); close(); }}><Icon name="settings"/><span>Settings</span></button>
       <button className="sidebar-logout" onClick={onLogout}><Icon name="logout"/><span>Log out</span></button>
       <div className="help-card"><span><Icon name="sparkle" size={15}/></span><strong>Need assistance?</strong><p>Our trade experts are here to help.</p><button>Visit Help Center</button></div>
@@ -332,57 +341,155 @@ function Clearance() {
   </>;
 }
 
-const agents = [
-  { id: "eastern-cf", initials: "EC", name: "Eastern C&F Associates", location: "Chattogram Port", rating: "4.8", reviews: 126, price: "৳25,000–৳45,000", basis: "per standard consignment", specialties: ["Textiles", "Machinery", "Sea freight"], response: "Usually responds in 35 min", review: "Clear communication and careful document review throughout our last clearance." },
-  { id: "bay-clearing", initials: "BC", name: "Bay Clearing Solutions", location: "Chattogram & Mongla", rating: "4.6", reviews: 84, price: "৳18,000–৳38,000", basis: "per consignment", specialties: ["Raw materials", "Food products", "Customs"], response: "Usually responds in 1 hour", review: "The team identified a missing certificate before submission and kept us updated." },
-  { id: "greenline-cf", initials: "GL", name: "Greenline Logistics & C&F", location: "Dhaka ICD & Airport", rating: "4.5", reviews: 61, price: "৳15,000–৳32,000", basis: "per air or ICD shipment", specialties: ["Air freight", "Electronics", "Express clearance"], response: "Usually responds in 2 hours", review: "Responsive service and transparent updates during an urgent air shipment." },
-];
-
-// Where the Document Center's "Find C&F Agent" button leads for one import request: the
-// existing assignment when this request already has an agent (or the importer assigned one
-// before assignments were linked to requests), otherwise the Find C&F Agents section.
-async function agentPageForRequest(importerWorkspaceId: string, importRequestId: string): Promise<Page> {
-  const linked = importRequestId ? await getCase(caseId(importerWorkspaceId, importRequestId)).catch(() => undefined) : undefined;
-  if (linked) return "Clearance";
-  const saved = readAssignmentRecord();
-  const unlinkedEarlier = saved && !saved.caseId && (!saved.importerWorkspaceId || saved.importerWorkspaceId === importerWorkspaceId);
-  return unlinkedEarlier ? "Clearance" : "Agents";
-}
-
-function Agents({ go, importer }: { go: (p: Page) => void; importer?: { workspaceId: string; name: string } }) {
-  const [shortlisted, setShortlisted] = useState<number[]>([]);
-  const [assigning, setAssigning] = useState<(typeof agents)[number]>();
+function Agents({ go, isImporter, requestId }: { go: (p: Page, focus?: Focus) => void; isImporter: boolean; requestId?: string }) {
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState<{ q?: string; station?: string }>({});
+  const [station, setStation] = useState("");
+  const [page, setPage] = useState(1);
+  const [result, setResult] = useState<{ items: Agent[]; total: number; size: number }>();
+  const [error, setError] = useState("");
+  const [assigning, setAssigning] = useState<Agent>();
+  const [ports, setPorts] = useState<string[]>([]);
+  useEffect(() => { tradeApi.requirements().then((value) => setPorts(value.ports)).catch(() => undefined); }, []);
+  useEffect(() => {
+    let active = true;
+    tradeApi.agents({ ...query, page, size: 12 })
+      .then((value) => { if (active) { setResult(value); setError(""); } })
+      .catch((loadError: unknown) => { if (active) setError(errorText(loadError, "C&F agents could not be loaded.")); });
+    return () => { active = false; };
+  }, [query, page]);
+  const pages = result ? Math.max(1, Math.ceil(result.total / result.size)) : 1;
   return <>
-    <PageTitle eyebrow="C&F AGENT MARKETPLACE" title="Find a clearing & forwarding agent" sub="Compare service areas, client feedback, and indicative working price ranges before requesting a proposal." action={<button className="primary"><Icon name="file" size={16}/>Post clearance request</button>}/>
-    <div className="agent-search"><div><Icon name="search"/><input placeholder="Search agent, port, or specialization"/></div><button>Chattogram Port⌄</button><button>All specializations⌄</button><button>Price range⌄</button><button className="primary">Find agents</button></div>
-    <div className="agent-market-head"><div><h2>Recommended C&F agents</h2><p>12 agents match your port, shipment type, and service needs.</p></div><div className="verified-note"><Icon name="shield" size={16}/><span>License status is shown separately from client ratings.</span></div></div>
+    <PageTitle eyebrow="C&F AGENTS" title="Find a clearing & forwarding agent" sub="Verified C&F agencies on Tradexa, with their customs station, licence validity and client ratings."/>
+    <form className="agent-search" onSubmit={(event) => { event.preventDefault(); setPage(1); setQuery({ q: search.trim() || undefined, station: station || undefined }); }}>
+      <div><Icon name="search"/><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search agency, city or district"/></div>
+      <select value={station} onChange={(event) => setStation(event.target.value)} aria-label="Customs station"><option value="">All customs stations</option>{ports.map((port) => <option key={port}>{port}</option>)}</select>
+      <button className="primary">Find agents</button>
+    </form>
+    {error && <div className="verification-alert" role="alert">{error}</div>}
+    <div className="agent-market-head"><div><h2>Verified C&amp;F agents</h2><p>{result ? `${result.total} agenc${result.total === 1 ? "y" : "ies"} found` : "Loading…"}</p></div><div className="verified-note"><Icon name="shield" size={16}/><span>Licence status is shown separately from client ratings.</span></div></div>
     <div className="agent-market-list">
-      {agents.map((agent, index) => <article className="agent-market-card" key={agent.name}>
-        <div className="agent-identity"><div className="company-mark">{agent.initials}</div><div><div className="agent-name"><h3>{agent.name}</h3><Badge tone={index === 2 ? "amber" : "green"}>{index === 2 ? "License renewal review" : "License documents reviewed"}</Badge></div><p><Icon name="map" size={13}/>{agent.location}</p></div></div>
-        <button className={`shortlist ${shortlisted.includes(index) ? "selected" : ""}`} onClick={() => setShortlisted(shortlisted.includes(index) ? shortlisted.filter((item) => item !== index) : [...shortlisted, index])}>{shortlisted.includes(index) ? "♥ Shortlisted" : "♡ Shortlist"}</button>
-        <div className="agent-metrics"><div className="rating-block"><strong><span>★</span> {agent.rating}</strong><button>{agent.reviews} client reviews</button></div><div><span>Indicative price range</span><strong>{agent.price}</strong><small>{agent.basis}</small></div><div><span>Response time</span><strong>{agent.response}</strong><small>Based on recent platform activity</small></div></div>
-        <div className="agent-specialties">{agent.specialties.map((item) => <span key={item}>{item}</span>)}</div>
-        <div className="review-preview"><div className="review-stars">★★★★★</div><p>“{agent.review}”</p><span>Verified platform client · service completed</span></div>
-        <div className="agent-market-actions"><button className="secondary">View profile & reviews</button>{importer && <button className="secondary" onClick={() => setAssigning(agent)}><Icon name="shield" size={15}/>Assign & authorize</button>}<button className="primary" onClick={() => go("Messages")}><Icon name="chat" size={15}/>Request a proposal</button></div>
-      </article>)}
+      {result?.items.length === 0 && <p className="verification-empty">No verified C&amp;F agents match. Try another station or search.</p>}
+      {result?.items.map((agent) => {
+        const initials = agent.company.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+        return <article className="agent-market-card" key={agent.id}>
+          <div className="agent-identity"><div className="company-mark">{initials}</div><div><div className="agent-name"><h3>{agent.company}</h3><Badge tone={agent.licence_valid === false ? "red" : agent.licence_valid ? "green" : "slate"}>{agent.licence_valid === false ? "Licence expired" : agent.licence_valid ? `Licence valid until ${formatDate(agent.licence_expiry_date).split(",")[0]}` : "Licence date not provided"}</Badge></div><p><Icon name="map" size={13}/>{[agent.customs_station, agent.city, agent.district].filter(Boolean).join(" · ") || "Location not provided"}</p></div></div>
+          <div className="agent-metrics"><div className="rating-block"><strong><span>★</span> {agent.average_rating !== null ? agent.average_rating.toFixed(1) : "—"}</strong><span>{agent.review_count} client review{agent.review_count === 1 ? "" : "s"}</span></div><div><span>Completed on Tradexa</span><strong>{agent.completed_assignments}</strong><small>customs clearances</small></div></div>
+          <div className="agent-market-actions">{isImporter && <button className="primary" onClick={() => setAssigning(agent)}><Icon name="shield" size={15}/>Assign &amp; authorize</button>}</div>
+        </article>;
+      })}
     </div>
-    {assigning && importer && <AssignAgentModal agentId={assigning.id} agentName={assigning.name} importerWorkspaceId={importer.workspaceId} importerName={importer.name} onClose={() => setAssigning(undefined)} onOpenAssignment={() => { setAssigning(undefined); go("Clearance"); }}/>}
-    <div className="price-disclaimer"><Icon name="alert" size={17}/><p><strong>About pricing and reviews:</strong> Price ranges are indicative estimates submitted by agents and may change based on cargo, port charges, duties, inspections, storage, and service scope. Ratings reflect platform client feedback and are not a guarantee of future performance.</p></div>
+    {result && pages > 1 && <div className="admin-pager"><button className="secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page} of {pages}</span><button className="secondary" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div>}
+    {assigning && <AssignAgentModal agent={assigning} initialRequestId={requestId} onClose={() => setAssigning(undefined)} onOpenAssignment={(assignmentId) => { setAssigning(undefined); go("Clearance", { id: assignmentId }); }}/>}
+    <div className="price-disclaimer"><Icon name="alert" size={17}/><p><strong>About ratings:</strong> Ratings come from importers who completed a clearance with the agent on Tradexa and are not a guarantee of future performance. Agree fees directly with the agent.</p></div>
   </>;
 }
 
-function Notifications({ go }: { go: (p: Page) => void }) {
-  const [read,setRead]=useState<string[]>([]);
-  const items=[
-    ["document","Commercial Invoice requires review","Order TRX-24018 · AI Verification","12 min ago"],
-    ["shipment","Shipment departed Singapore","TRK-MSLU-893442 · Ocean Network Express","2 hours ago"],
-    ["quote","Quotation received","Import Request IR-1039 · Raw cotton","Yesterday"],
-    ["agent","Eastern C&F accepted your assignment","Order TRX-23974 · Chattogram Port","Yesterday"],
-  ];
-  const unread=items.filter(([,title])=>!read.includes(title)).length;
+const NOTIFICATION_TONES: Record<string, [string, string]> = {
+  application_approved: ["green", "check"], application_rejected: ["red", "alert"], changes_requested: ["amber", "alert"],
+  assignment_requested: ["purple", "users"], assignment_accepted: ["green", "users"], assignment_declined: ["red", "users"], assignment_cancelled: ["red", "users"],
+  agent_suspended: ["red", "alert"], verification_completed: ["blue", "file"], verification_failed: ["red", "alert"], human_review_update: ["blue", "file"],
+  boe_finalized: ["green", "file"], clearance_update: ["blue", "shield"], assignment_completed: ["green", "check"], exporter_link_requested: ["purple", "file"],
+  exporter_link_answered: ["blue", "file"], complaint_update: ["amber", "alert"], trade_flag: ["amber", "alert"], licence_expiring: ["amber", "alert"],
+};
+
+function Notifications({ go, onUnread }: { go: (p: Page, focus?: Focus) => void; onUnread: (count: number) => void }) {
+  const [items, setItems] = useState<Notification[]>([]);
+  const [total, setTotal] = useState(0);
+  const [unread, setUnread] = useState(0);
+  const [page, setPage] = useState(1);
+  const [onlyUnread, setOnlyUnread] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [preferences, setPreferences] = useState<NotificationPreference[]>();
+  const [showPreferences, setShowPreferences] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const result = await notificationsApi.list({ unread: onlyUnread || undefined, page, size: 20 });
+      setItems(result.items);
+      setTotal(result.total);
+      setUnread(result.unread);
+      onUnread(result.unread);
+      setError("");
+    } catch (loadError) {
+      setError(errorText(loadError, "Notifications could not be loaded."));
+    } finally {
+      setLoading(false);
+    }
+  }, [onlyUnread, page, onUnread]);
+  useEffect(() => { void load(); return startPolling(() => void load(), 60_000); }, [load]);
+  const open = async (item: Notification) => {
+    if (!item.read_at) {
+      try { await notificationsApi.read(item.id); } catch { /* still navigate */ }
+      setItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, read_at: new Date().toISOString() } : entry));
+      onUnread(Math.max(0, unread - 1));
+      setUnread((count) => Math.max(0, count - 1));
+    }
+    if (item.link?.page) go(pageFromLink(item.link.page), { id: item.link.id, action: item.link.action });
+  };
+  const readAll = async () => {
+    try { const result = await notificationsApi.readAll(); onUnread(result.unread); await load(); } catch (readError) { setError(errorText(readError)); }
+  };
+  const togglePreferences = async () => {
+    setShowPreferences(!showPreferences);
+    if (!preferences) { try { setPreferences(await notificationsApi.preferences()); } catch (loadError) { setError(errorText(loadError)); } }
+  };
+  const setPreference = async (kind: string, email: boolean) => {
+    if (!preferences) return;
+    const next = Object.fromEntries(preferences.map((item) => [item.kind, item.kind === kind ? email : item.email]));
+    try { setPreferences(await notificationsApi.setPreferences(next)); } catch (saveError) { setError(errorText(saveError)); }
+  };
+  const pages = Math.max(1, Math.ceil(total / 20));
   return <>
-    <PageTitle eyebrow="ACTIVITY" title="Notifications" sub={`${unread} unread notification${unread===1?"":"s"}`} action={<button className="secondary" onClick={()=>setRead(items.map(([,title])=>title))}>Mark all as read</button>}/>
-    <section className="panel notifications-panel">{items.map(([kind,title,detail,time])=>{const isRead=read.includes(title);return <button className={`notification-row ${isRead?"read":""}`} key={title} onClick={()=>{setRead(r=>r.includes(title)?r:[...r,title]);if(kind==="document")go("Documents");}}><span className={`activity-icon ${kind==="document"?"amber":kind==="shipment"?"blue":kind==="quote"?"green":"purple"}`}><Icon name={kind==="shipment"?"truck":kind==="quote"?"file":kind==="agent"?"users":"alert"}/></span><div><strong>{title}</strong><p>{detail}</p></div><time>{time}</time>{!isRead&&<i/>}</button>})}</section>
+    <PageTitle eyebrow="ACTIVITY" title="Notifications" sub={`${unread} unread notification${unread === 1 ? "" : "s"}`} action={<div className="admin-actions"><button className="secondary" onClick={() => void togglePreferences()}>Email preferences</button><button className="secondary" disabled={unread === 0} onClick={() => void readAll()}>Mark all as read</button></div>}/>
+    {error && <div className="verification-alert" role="alert">{error}</div>}
+    {showPreferences && <section className="panel notification-preferences"><h2>Email me about</h2><p className="cf-muted">In-app notifications are always on. Security emails (sign-in codes, password resets) are always sent.</p>
+      {!preferences ? <p className="cf-muted">Loading…</p> : preferences.map((item) => <label className="cf-confirm" key={item.kind}><input type="checkbox" checked={item.email} onChange={(event) => void setPreference(item.kind, event.target.checked)}/>{item.label}</label>)}</section>}
+    <label className="cf-confirm"><input type="checkbox" checked={onlyUnread} onChange={(event) => { setOnlyUnread(event.target.checked); setPage(1); }}/>Show unread only</label>
+    <section className="panel notifications-panel">
+      {loading ? <p className="verification-empty" role="status">Loading notifications…</p> : items.length === 0 ? <p className="verification-empty">{onlyUnread ? "No unread notifications." : "No notifications yet."}</p>
+        : items.map((item) => {
+          const [tone, icon] = NOTIFICATION_TONES[item.kind] ?? ["blue", "bell"];
+          return <button className={`notification-row ${item.read_at ? "read" : ""}`} key={item.id} onClick={() => void open(item)}>
+            <span className={`activity-icon ${tone}`}><Icon name={icon}/></span><div><strong>{item.title}</strong><p>{item.body}</p></div><time>{formatDate(item.created_at)}</time>{!item.read_at && <i/>}
+          </button>;
+        })}
+    </section>
+    {pages > 1 && <div className="admin-pager"><button className="secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page} of {pages}</span><button className="secondary" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div>}
+  </>;
+}
+
+/** Exporters confirm or decline import requests that importers linked to them. */
+function BuyerRequests() {
+  const [items, setItems] = useState<ExporterRequest[]>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<string>();
+  const load = useCallback(async () => {
+    try { setItems(await tradeApi.exporterRequests()); setError(""); } catch (loadError) { setError(errorText(loadError, "Buyer requests could not be loaded.")); setItems([]); }
+  }, []);
+  useEffect(() => { void load(); return startPolling(() => void load()); }, [load]);
+  const answer = async (item: ExporterRequest, confirm: boolean) => {
+    if (!confirm && !window.confirm(`Decline ${item.reference} from ${item.importer_company}?`)) return;
+    setBusy(item.id);
+    try { await tradeApi.answerLink(item.id, confirm); await load(); } catch (answerError) { setError(errorText(answerError)); } finally { setBusy(undefined); }
+  };
+  return <>
+    <PageTitle eyebrow="BUYER REQUESTS" title="Import requests from buyers" sub="Importers on Tradexa name you as the exporter on their import requests. Confirm the ones you are supplying."/>
+    {error && <div className="verification-alert" role="alert">{error}</div>}
+    <section className="panel">
+      {!items ? <p className="verification-empty" role="status">Loading…</p> : items.length === 0 ? <p className="verification-empty">No importer has linked an import request to your business yet.</p>
+        : <div className="verification-table-wrap"><table className="verification-table">
+          <thead><tr><th>Request</th><th>Importer</th><th>Goods</th><th>Port</th><th>Status</th><th/></tr></thead>
+          <tbody>{items.map((item) => <tr key={item.id}>
+            <td><strong>{item.reference}</strong><p className="cf-muted">Requested {formatDate(item.requested_at)}</p></td>
+            <td>{item.importer_company}</td>
+            <td>{item.title}{item.hs_code ? ` · HS ${item.hs_code}` : ""}<p className="cf-muted">From {item.origin_country}</p></td>
+            <td>{item.port_of_entry}</td>
+            <td><Badge tone={item.link_status === "CONFIRMED" ? "green" : item.link_status === "DECLINED" ? "red" : "amber"}>{item.link_status === "CONFIRMED" ? "Confirmed" : item.link_status === "DECLINED" ? "Declined" : "Awaiting your answer"}</Badge></td>
+            <td>{item.link_status === "PENDING_CONFIRMATION" && item.status !== "CANCELLED" && <div className="verification-row-actions"><button className="primary" disabled={busy === item.id} onClick={() => void answer(item, true)}>Confirm</button><button className="text-button" disabled={busy === item.id} onClick={() => void answer(item, false)}>Decline</button></div>}</td>
+          </tr>)}</tbody>
+        </table></div>}
+    </section>
   </>;
 }
 
@@ -773,11 +880,21 @@ function isBusinessRole(role: Role): role is BusinessRole {
 export default function App() {
   const auth = useAuth();
   const [registration, setRegistration] = useState<RegistrationDraft | null>(null);
-  const [page, setPage] = useState<Page>("Overview");
+  const [page, setPageState] = useState<Page>("Overview");
+  const [focus, setFocus] = useState<Focus>({});
+  const [unread, setUnread] = useState(0);
+  const setPage = useCallback((next: Page, nextFocus: Focus = {}) => { setPageState(next); setFocus(nextFocus); }, []);
   const [menu, setMenu] = useState(false);
   const [viewAs, setViewAs] = useState<Role>("Developer");
   // For a business account awaiting review: is its registration still a draft? (null = checking)
   const [applicationStatus, setApplicationStatus] = useState<{ userId: string; status: ApplicationStatus | "UNAVAILABLE" } | null>(null);
+  const signedInId = auth.user && !auth.user.must_change_password ? auth.user.id : null;
+  useEffect(() => {
+    if (!signedInId) { setUnread(0); return; }
+    const load = () => { notificationsApi.unreadCount().then((result) => setUnread(result.unread)).catch(() => undefined); };
+    load();
+    return startPolling(load, 60_000);
+  }, [signedInId]);
   const reviewUser = auth.user && auth.user.verification_status === "PENDING_VERIFICATION" && isBusinessRole(auth.user.role) ? auth.user : null;
   useEffect(() => {
     if (!reviewUser || registration) return;
@@ -803,7 +920,7 @@ export default function App() {
     const known = applicationStatus?.userId === user.id ? applicationStatus.status : null;
     if (known === null) return null;
     // Registration not finished yet: resume it instead of showing the review lock.
-    if (known === "DRAFT") return <RegistrationFlow resume initialRole={user.role as BusinessRole} draft={{ firstName: user.first_name, lastName: user.last_name, email: user.email, password: "", role: user.role }} onComplete={() => finishRegistration(user.id)}/>;
+    if (known === "DRAFT" || known === "CHANGES_REQUESTED") return <RegistrationFlow resume initialRole={user.role as BusinessRole} draft={{ firstName: user.first_name, lastName: user.last_name, email: user.email, password: "", role: user.role }} onComplete={() => finishRegistration(user.id)}/>;
   }
   // Developers can preview the other workspaces; this only changes what the UI shows, not API permissions.
   const isDeveloper = user.role === "Developer";
@@ -811,7 +928,6 @@ export default function App() {
   const userName = user.name || "Tradexa User";
   const photo = auth.photo;
   const pendingVerification = user.verification_status === "PENDING_VERIFICATION";
-  const importerWorkspaceId = `importer:${user.id}`;
   const verificationLocked = pendingVerification && !isDeveloper && role !== "Administrator";
   return <div className={`app-shell${verificationLocked ? " verification-lock-active" : ""}`}>
     {verificationLocked && <div className="verification-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="verification-lock-title">
@@ -828,35 +944,43 @@ export default function App() {
         }}>Return to home page</button>
       </div>
     </div>}
-    <Sidebar role={role} page={page} setPage={setPage} open={menu} close={() => setMenu(false)} onViewAs={isDeveloper ? (next) => { setViewAs(next); setPage("Overview"); } : undefined} onLogout={async () => {
+    <Sidebar unread={unread} role={role} page={page} setPage={(next) => setPage(next)} open={menu} close={() => setMenu(false)} onViewAs={isDeveloper ? (next) => { setViewAs(next); setPage("Overview"); } : undefined} onLogout={async () => {
       setPage("Overview");
       setMenu(false);
       setViewAs("Developer");
       await auth.logout();
     }}/>
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
-    <div className="main-shell"><Header role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={setPage}/><main>
-      {page === "Overview" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && !isDeveloper && role !== "Administrator"}/>}
+    <div className="main-shell"><Header unread={unread} role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={(next) => setPage(next)}/><main>
+      {page === "Overview" && role !== "Administrator" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && !isDeveloper}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
-      {page === "Agents" && <Agents go={setPage} importer={role === "Importer" ? { workspaceId: importerWorkspaceId, name: user.company || userName } : undefined}/>}
+      {page === "Agents" && <Agents go={setPage} isImporter={role === "Importer"} requestId={focus.requestId}/>}
       {page === "Documents" && (role === "Importer"
-        ? <DocumentVerification workspaceId={importerWorkspaceId} onFindAgent={(importRequestId) => { void agentPageForRequest(importerWorkspaceId, importRequestId).then(setPage); }}/>
-        : role === "C&F Agent" ? <CfWorkspace agentName={userName} initialStep={1}/>
+        ? <DocumentVerification onFindAgent={(importRequestId, hasAgent) => setPage(hasAgent ? "Clearance" : "Agents", { requestId: importRequestId })}/>
+        : role === "C&F Agent" ? <CfWorkspace key={focus.id ?? "documents"} initialStep={1} initialAssignmentId={focus.id}/>
         : <Documents/>)}
       {page === "Shipments" && <Shipments/>}
       {page === "Clearance" && (role === "C&F Agent"
-        ? <CfWorkspace agentName={userName}/>
+        ? <CfWorkspace key={focus.id ?? "clearance"} initialAssignmentId={focus.id}/>
         : role === "Importer"
-          ? <><PageTitle eyebrow="ASSIGNED C&F AGENT" title="Your C&F agent" sub="Agent details and customs clearance progress for each import request."/><ImporterClearanceProgress importerWorkspaceId={importerWorkspaceId} onFindAgent={() => setPage("Agents")}/></>
+          ? <><PageTitle eyebrow="ASSIGNED C&F AGENT" title="Your C&F agent" sub="Agent details and customs clearance progress for each import request."/><ImporterClearanceProgress focusAssignmentId={focus.id} onFindAgent={() => setPage("Agents")}/></>
           : <Clearance/>)}
       {page === "Messages" && <Messages/>}
-      {page === "Notifications" && <Notifications go={setPage}/>}
+      {page === "Notifications" && <Notifications go={setPage} onUnread={setUnread}/>}
+      {page === "BuyerRequests" && <BuyerRequests/>}
       {page === "Compliance" && <Compliance/>}
       {page === "Orders" && <Orders role={role}/>}
       {page === "Settings" && <ProfileSettings/>}
       {page === "Business Verification" && <BusinessDashboard/>}
       {page === "Renewal" && <RenewalPage/>}
-      {page === "Admin" && <AdminDashboard/>}
+      {(page === "AdminOverview" || (page === "Overview" && role === "Administrator")) && <AdminOverview go={(next, id) => setPage(next as Page, { id })}/>}
+      {page === "AdminUsers" && <AdminUsers key={focus.id ?? "users"} go={(next, id) => setPage(next as Page, { id })} currentUserId={user.id} initialUserId={focus.id}/>}
+      {page === "AdminVerification" && <AdminVerification key={focus.id ?? "queue"} initialApplicationId={focus.id}/>}
+      {page === "AdminTrades" && <AdminTrades key={focus.id ?? "trades"} initialTradeId={focus.id}/>}
+      {page === "AdminReports" && <AdminReports/>}
+      {page === "AdminAI" && <AdminAI/>}
+      {page === "AdminAudit" && <AdminAudit key={focus.id ?? "audit"} initialTargetUserId={focus.id}/>}
+      {page === "AdminConfig" && <AdminConfig/>}
       {page === "Verification Status" && <VerificationStatus role={role as BusinessRole}/>}
     </main></div>
   </div>;

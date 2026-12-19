@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 from collections.abc import MutableMapping
+from contextvars import ContextVar
 from typing import Any
 
 import structlog
@@ -18,6 +19,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core.errors import error_body
 
 REQUEST_ID_HEADER = "X-Request-ID"
+
+# The caller's User-Agent for the current request; audit rows read it from here.
+current_user_agent: ContextVar[str | None] = ContextVar("current_user_agent", default=None)
 _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,128}$")
 
 # Keys that must never reach a log line, whatever code passes them.
@@ -84,6 +88,8 @@ class RequestContextMiddleware:
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=request_id)
         scope.setdefault("state", {})["request_id"] = request_id
+        agent = dict(scope.get("headers") or []).get(b"user-agent", b"").decode("latin-1")
+        agent_token = current_user_agent.set(agent[:512] or None)
 
         started = time.perf_counter()
         status_code = 500
@@ -107,6 +113,7 @@ class RequestContextMiddleware:
                 duration_ms=round((time.perf_counter() - started) * 1000, 1),
             )
             structlog.contextvars.clear_contextvars()
+            current_user_agent.reset(agent_token)
 
 
 class SecurityHeadersMiddleware:
@@ -142,7 +149,8 @@ class _BodyTooLarge(Exception):
 class BodySizeLimitMiddleware:
     """Rejects bodies over max_bytes, by Content-Length up front or while streaming.
 
-    overrides: (method, path prefix, max bytes) for routes that accept larger bodies.
+    overrides: (method, path prefix or compiled regex, max bytes) for routes that accept
+    larger bodies. A regex must match from the start of the path.
     """
 
     def __init__(
@@ -150,7 +158,7 @@ class BodySizeLimitMiddleware:
         app: ASGIApp,
         *,
         max_bytes: int,
-        overrides: list[tuple[str, str, int]] | None = None,
+        overrides: list[tuple[str, "str | re.Pattern[str]", int]] | None = None,
     ) -> None:
         self.app = app
         self.max_bytes = max_bytes
@@ -159,7 +167,11 @@ class BodySizeLimitMiddleware:
     def _limit(self, scope: Scope) -> int:
         method, path = scope.get("method", ""), scope.get("path", "")
         for override_method, prefix, limit in self.overrides:
-            if method == override_method and path.startswith(prefix):
+            if method != override_method:
+                continue
+            if isinstance(prefix, str) and path.startswith(prefix):
+                return limit
+            if isinstance(prefix, re.Pattern) and prefix.match(path):
                 return limit
         return self.max_bytes
 

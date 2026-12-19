@@ -1,0 +1,8 @@
+{% extends "_base.html" %}
+{% block body %}
+<p>Hello {{ name }},</p>
+<p><strong>{{ title }}</strong></p>
+{% if body %}<p>{{ body }}</p>{% endif %}
+{% if app_url %}<p><a href="{{ app_url }}">Open Tradexa</a> to see the details.</p>{% endif %}
+<p>You can choose which notifications are emailed to you under Settings.</p>
+{% endblock %}

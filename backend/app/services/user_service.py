@@ -11,7 +11,14 @@ from app.config import get_settings
 from app.core.errors import AppError
 from app.core.security import verify_password
 from app.db import after_commit, on_rollback
-from app.models import ApplicationStatus, BusinessApplication, OtpPurpose, User, VerificationStatus
+from app.models import (
+    AccountStatus,
+    ApplicationStatus,
+    BusinessApplication,
+    OtpPurpose,
+    User,
+    VerificationStatus,
+)
 from app.schemas.common import role_from_display
 from app.schemas.user import AdminListQuery, ProfileUpdateIn
 from app.services import audit_service, otp_service
@@ -197,7 +204,16 @@ async def deactivate(db: AsyncSession, user: User, password: str | None, ip: str
     if user.password_hash and not verify_password(password or "", user.password_hash):
         message = "The password is incorrect."
         raise AppError(400, "INVALID_PASSWORD", message, {"password": message})
-    user.is_active = False
+    from app.models import Role
+    from app.services.account_service import other_active_admins
+
+    if user.role is Role.ADMINISTRATOR and not await other_active_admins(db, user.id):
+        raise AppError(
+            409,
+            "LAST_ADMINISTRATOR",
+            "You are the only active administrator. Make someone else an administrator first.",
+        )
+    user.account_status = AccountStatus.DEACTIVATED
     await revoke_all_sessions(db, user.id)
     audit_service.record(db, "user.deactivated", actor_id=user.id, target_user_id=user.id, ip=ip)
 

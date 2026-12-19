@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { adminApi, ApiError, applicationsApi, authApi, isOtpRequired, newIdempotencyKey, type AdminApplication, type AdminUser, type Application, type ApplicationStatus, type BusinessStep, type DocumentKind, type LegalStep, type PaymentMethod, type PersonalStep, type Role, type VerificationState } from "./api";
+import { ApiError, applicationsApi, authApi, isOtpRequired, newIdempotencyKey, type Application, type BusinessStep, type DocumentKind, type LegalStep, type PaymentMethod, type PersonalStep, type Role, type VerificationState } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
 import { bdMobileError, binError, documentError, emailError, etinError, expiryDateError, pastDateError, personNameError, phoneError, placeError, referenceError, requiredError, websiteError } from "./validation";
 
@@ -90,6 +90,14 @@ function firstIncompleteStep(application: Application): number {
   return application.payment?.status === "SUCCEEDED" ? 7 : 6;
 }
 
+/** Where an applicant asked for changes starts: the first section named, else documents, else review. */
+function changesStep(application: Application): number {
+  const request = application.changes_requested;
+  if (!request) return firstIncompleteStep(application);
+  if (request.steps.length) return Math.min(...request.steps);
+  return request.documents.length ? 5 : 6;
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
@@ -164,8 +172,10 @@ export function RegistrationFlow({ initialRole, draft, resume = false, onComplet
       errors.bin = binError(values.bin);
     } else if (current === 5) {
       // Documents count once they are stored on the server.
-      const check = (key: DocumentKey, label: string, required: boolean) => {
+      const check = (key: DocumentKey, label: string, fallbackRequired: boolean) => {
+        const required = isRequired(key, fallbackRequired);
         if (uploading[key]) return `Wait for the ${label} to finish uploading.`;
+        if (needsReupload(key)) return `Upload a new ${label}, as requested by the Tradexa team.`;
         if (serverDocument(key)) return "";
         const file = files[key];
         // An optional document that didn't upload is simply left out.
@@ -195,6 +205,17 @@ export function RegistrationFlow({ initialRole, draft, resume = false, onComplet
   function serverDocument(key: DocumentKey) {
     return application?.documents.find((document) => document.kind === documentKinds[key]);
   }
+  /** Required kinds come from the administrator's settings; the fallback covers an older server. */
+  function isRequired(key: DocumentKey, fallback: boolean) {
+    return application?.required_documents.length ? application.required_documents.includes(documentKinds[key]) : fallback;
+  }
+  /** A document the reviewer asked for again counts only once a newer file is uploaded. */
+  function needsReupload(key: DocumentKey) {
+    const request = application?.status === "CHANGES_REQUESTED" ? application.changes_requested : null;
+    if (!request || !request.documents.includes(documentKinds[key])) return false;
+    const stored = serverDocument(key);
+    return !stored || new Date(stored.uploaded_at) <= new Date(request.requested_at);
+  }
   const shownFile = (key: DocumentKey): UploadedFile | undefined => {
     const stored = serverDocument(key);
     return files[key] ?? (stored ? { name: stored.filename, size: stored.size } : undefined);
@@ -213,7 +234,7 @@ export function RegistrationFlow({ initialRole, draft, resume = false, onComplet
       .then((saved) => {
         if (cancelled) return;
         applyApplication(saved);
-        if (resume) setStep(firstIncompleteStep(saved));
+        if (resume) setStep(saved.status === "CHANGES_REQUESTED" ? changesStep(saved) : firstIncompleteStep(saved));
       })
       .catch((loadError) => { if (!cancelled) setError(errorMessage(loadError, "Your application could not be loaded.")); })
       .finally(() => { if (!cancelled) setLoadingApplication(false); });
@@ -387,6 +408,13 @@ export function RegistrationFlow({ initialRole, draft, resume = false, onComplet
     <header className="tx-reg-header"><div className="logo"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></div><span>Business registration</span></header>
     <div className="tx-stepper">{steps.map((label,i)=><div key={label} className={i+1===step?"active":i+1<step?"done":""}><b>{i+1}</b><span>{label}</span></div>)}</div>
     <main className="tx-reg-main">
+      {application?.status === "CHANGES_REQUESTED" && application.changes_requested && <div className="tx-changes-banner" role="status">
+        <strong>The Tradexa team asked for changes</strong>
+        <p>{application.changes_requested.message}</p>
+        {application.changes_requested.steps.length > 0 && <p>Sections to correct: {application.changes_requested.steps.map((item) => steps[item - 1]).join(", ")}{" "}{application.changes_requested.steps.map((item) => <button type="button" className="tx-link" key={item} onClick={() => { setError(""); setFieldErrors({}); setStep(item); }}>Go to {steps[item - 1]}</button>)}</p>}
+        {application.changes_requested.documents.length > 0 && <p>Documents to upload again: {application.changes_requested.documents.map((kind) => documentNames[kind]).join(", ")} <button type="button" className="tx-link" onClick={() => { setError(""); setFieldErrors({}); setStep(5); }}>Go to Documents</button></p>}
+        <p>You won't pay again. Review your application and resubmit when you're done.</p>
+      </div>}
       <form id="tx-registration-step" noValidate onSubmit={(event) => { event.preventDefault(); if (step < 7) void next(); }}>
       {loadingApplication && <div className="tx-section-heading"><h1>Loading your application…</h1><p>Restoring the details you saved earlier.</p></div>}
       {!loadingApplication && step === 1 && <><div className="tx-section-heading"><h1>Account type confirmed</h1><p>Your selected account type is carried automatically throughout this application.</p></div><div className="tx-account tx-account-readonly"><span className="tx-account-icon">{role==="Importer"?"IN":role==="Exporter"?"EX":"C&F"}</span><h2>{role}</h2><p>{accountDescriptions[role]}</p><em>Selected account · read only</em></div></>}
@@ -408,7 +436,7 @@ export function RegistrationFlow({ initialRole, draft, resume = false, onComplet
       </div></>}
       {step === 5 && <><div className="tx-section-heading"><h1>Document upload</h1><p>Upload clear, readable copies. PDF, JPG and PNG are supported.</p></div><div className="tx-upload-grid">
         <UploadBox title={`${licenceDocument} *`} file={shownFile("Licence")} error={fieldErrors.Licence} onFile={chooseFile("Licence", licenceDocument, true)}/>
-        <UploadBox title="Trade Licence *" file={shownFile("Trade")} error={fieldErrors.Trade} onFile={chooseFile("Trade", "Trade Licence", true)}/><UploadBox title="e-TIN certificate *" file={shownFile("TIN")} error={fieldErrors.TIN} onFile={chooseFile("TIN", "e-TIN certificate", true)}/><UploadBox title="BIN certificate (optional)" file={shownFile("BIN")} error={fieldErrors.BIN} onFile={chooseFile("BIN", "BIN certificate", false)}/>
+        <UploadBox title={`Trade Licence${isRequired("Trade", true) ? " *" : " (optional)"}`} file={shownFile("Trade")} error={fieldErrors.Trade} onFile={chooseFile("Trade", "Trade Licence", isRequired("Trade", true))}/><UploadBox title={`e-TIN certificate${isRequired("TIN", true) ? " *" : " (optional)"}`} file={shownFile("TIN")} error={fieldErrors.TIN} onFile={chooseFile("TIN", "e-TIN certificate", isRequired("TIN", true))}/><UploadBox title={`BIN certificate${isRequired("BIN", false) ? " *" : " (optional)"}`} file={shownFile("BIN")} error={fieldErrors.BIN} onFile={chooseFile("BIN", "BIN certificate", isRequired("BIN", false))}/>
       </div></>}
       {step === 6 && <><div className="tx-section-heading"><h1>Review application</h1><p>Confirm the information below before payment.</p></div><div className="tx-review">
         <section><h3>Account & personal</h3><button type="button" onClick={()=>setStep(2)}>Edit personal</button><dl><dt>Account type</dt><dd>{role}</dd><dt>Applicant</dt><dd>{saved.fullName}</dd><dt>Email</dt><dd>{saved.email}</dd><dt>Mobile</dt><dd>{saved.mobile}</dd><dt>Designation</dt><dd>{saved.designation}</dd></dl></section>
@@ -482,65 +510,6 @@ export function RenewalPage() {
   const [method,setMethod]=useState("bKash");
   const renew=()=>{setStatus("processing");window.setTimeout(()=>setStatus("success"),700)};
   return <div className="tx-page"><PageHead eyebrow="ANNUAL AUTHENTICATION" title="Renew business verification" sub="Mock renewal workflow"/><div className="tx-renew-layout"><section className="tx-card"><h3>Current authentication</h3><p className="tx-renew-status">Expires 17 Dec 2026</p><div className="tx-notices"><b>30 days before expiry</b><p>Renewal reminder will appear in notifications.</p><b>7 days before expiry</b><p>Urgent renewal reminder.</p><b>Expiry date</b><p>Status may change to Expired.</p></div></section><aside className="tx-card"><h3>Renewal fee</h3><strong className="tx-fee">৳500 <small>/ year</small></strong><label>Payment method<select value={method} onChange={e=>setMethod(e.target.value)}><option>bKash</option><option>Nagad</option><option>Debit/Credit card</option></select></label>{status==="success"?<div className="tx-renew-success"><b>Renewal successful (simulated)</b><p>Updated expiry date: 17 Dec 2027</p></div>:<button className="tx-primary" onClick={renew} disabled={status==="processing"}>{status==="processing"?"Processing…":"Renew Now"}</button>}</aside></div></div>;
-}
-
-const adminTabs: Record<string, { status?: VerificationState; role?: Role }> = {
-  "Pending Applications": { status: "PENDING_VERIFICATION" },
-  Importers: { role: "Importer" },
-  Exporters: { role: "Exporter" },
-  "C&F Agents": { role: "C&F Agent" },
-};
-const applicationStatusLabels: Record<ApplicationStatus, string> = {
-  DRAFT: "Draft",
-  SUBMITTED: "Submitted",
-  APPROVED: "Approved",
-  REJECTED: "Rejected",
-};
-const adminDocumentLabels: Record<DocumentKind, string> = {
-  LICENCE: "Licence (IRC / ERC / C&F)",
-  TRADE_LICENCE: "Trade Licence",
-  ETIN: "e-TIN certificate",
-  BIN: "BIN certificate",
-};
-const adminStatusLabels: Record<VerificationState, string> = {
-  EMAIL_UNVERIFIED: "Email unverified",
-  PENDING_VERIFICATION: "Pending",
-  APPROVED: "Approved",
-  REJECTED: "Rejected",
-  VERIFIED: "Verified",
-};
-
-export function AdminDashboard() {
-  const [selected,setSelected]=useState("Pending Applications");
-  const [approvalEmail,setApprovalEmail]=useState("");
-  const [users,setUsers]=useState<AdminUser[]>([]);
-  const [localStatus,setLocalStatus]=useState<Record<string,string>>({});
-  const [error,setError]=useState("");
-  const [viewing,setViewing]=useState<{ user: AdminUser; application: AdminApplication } | null>(null);
-  const cards=[["Total Importers","184"],["Total Exporters","127"],["Total C&F Agents","63"],["Pending Applications","38"],["Approved Businesses","301"],["Rejected Applications","19"],["Expired Authentications","14"],["Registration Revenue","৳184,000"],["Renewal Revenue","৳62,500"]];
-  useEffect(()=>{
-    let cancelled=false;
-    adminApi.listUsers({...adminTabs[selected],size:50})
-      .then(page=>{if(!cancelled){setUsers(page.items);setError("");}})
-      .catch(loadError=>{if(!cancelled){setUsers([]);setError(loadError instanceof Error?loadError.message:"Applications could not be loaded.");}});
-    return ()=>{cancelled=true;};
-  },[selected]);
-  const replace=(updated:AdminUser)=>{setUsers(list=>list.map(user=>user.id===updated.id?updated:user));setViewing(current=>current&&current.user.id===updated.id?null:current);};
-  const viewApplication=async(user:AdminUser)=>{try{setViewing({user,application:await adminApi.application(user.id)});setError("");}catch(viewError){setViewing(null);setError(viewError instanceof Error?viewError.message:"The application could not be loaded.");}};
-  const openDocument=async(user:AdminUser,kind:DocumentKind)=>{
-    // Opened synchronously so the browser doesn't treat it as a pop-up, then pointed at the file.
-    const tab=window.open("","_blank");
-    try{const url=URL.createObjectURL(await adminApi.document(user.id,kind));if(tab)tab.location.href=url;else window.location.assign(url);window.setTimeout(()=>URL.revokeObjectURL(url),60_000);setError("");}
-    catch(openError){tab?.close();setError(openError instanceof Error?openError.message:"The document could not be opened.");}
-  };
-  const approve=async(user:AdminUser)=>{try{replace(await adminApi.approve(user.id));setApprovalEmail(user.email);setError("");}catch(actionError){setError(actionError instanceof Error?actionError.message:"The application could not be approved.");}};
-  const reject=async(user:AdminUser)=>{const reason=window.prompt(`Reason for rejecting ${user.company||user.name}:`);if(!reason?.trim())return;try{replace(await adminApi.reject(user.id,reason.trim()));setError("");}catch(actionError){setError(actionError instanceof Error?actionError.message:"The application could not be rejected.");}};
-  const rows=users.map(user=>[user.id,user.application_reference||(user.application_status?applicationStatusLabels[user.application_status]:"Not started"),user.company||user.name,user.role,localStatus[user.id]||`${adminStatusLabels[user.verification_status]}${user.application_status?` · ${applicationStatusLabels[user.application_status]}`:""}`]);
-  return <div className="tx-page tx-admin"><PageHead eyebrow="ADMINISTRATION" title="Tradexa verification operations" sub="Application review workspace"/><div className="tx-overview-cards">{cards.map(([label,value])=><article className="tx-card" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div><section className="tx-card"><div className="tx-admin-tabs">{Object.keys(adminTabs).map(t=><button className={selected===t?"active":""} onClick={()=>setSelected(t)} key={t}>{t}</button>)}</div>{error&&<p className="tx-error">{error}</p>}<div className="tx-table"><div className="tx-table-row head"><b>Application</b><b>Business</b><b>Type</b><b>Status</b><b>Actions</b></div>{rows.map((row,i)=><div className="tx-table-row" key={row[0]}><span>{row[1]}</span><span>{row[2]}</span><span>{row[3]}</span><span>{row[4]}</span><div><button onClick={()=>void viewApplication(users[i])}>View application</button><button onClick={()=>void approve(users[i])}>Approve Application</button><button onClick={()=>void reject(users[i])}>Reject Application</button><button onClick={()=>setLocalStatus(v=>({...v,[users[i].id]:"Additional Information"}))}>Request Additional Information</button></div></div>)}</div></section>{viewing&&(()=>{const a=viewing.application;const agent=a.account_type==="C&F Agent";const date=(v:string|null)=>v?new Date(`${v}T00:00:00`).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}):"—";const paid=a.payments.find(p=>p.status==="SUCCEEDED");return <section className="tx-card tx-email-preview"><h3>Application {a.reference??"(not submitted)"} · {applicationStatusLabels[a.status]}</h3><p>{viewing.user.email} · {a.account_type}{a.submitted_at?` · submitted ${new Date(a.submitted_at).toLocaleString()}`:""}</p><div className="tx-review">
-      <section><h3>Applicant</h3><dl><dt>Name</dt><dd>{a.contact_name??"—"}</dd><dt>Email</dt><dd>{a.contact_email??"—"}</dd><dt>Mobile</dt><dd>{a.contact_phone??"—"}</dd><dt>Designation</dt><dd>{a.designation??"—"}</dd></dl></section>
-      <section><h3>Business & legal</h3><dl><dt>{agent?"C&F agency":"Company"}</dt><dd>{a.company_name??"—"}</dd><dt>{agent?"Registered business name":"Business type"}</dt><dd>{a.business_type??"—"}</dd><dt>Address</dt><dd>{[a.address,a.city,a.district,a.country].filter(Boolean).join(", ")||"—"}</dd>{!agent&&<><dt>Contact number</dt><dd>{a.business_phone??"—"}</dd><dt>Website</dt><dd>{a.website??"—"}</dd></>}<dt>Licence number</dt><dd>{a.licence_number??"—"}</dd>{agent?<><dt>Issuing authority</dt><dd>{a.issuing_authority??"—"}</dd><dt>Licence validity</dt><dd>{date(a.licence_issue_date)} – {date(a.licence_expiry_date)}</dd><dt>Customs station</dt><dd>{a.customs_station??"—"}</dd></>:<><dt>Registered</dt><dd>{date(a.licence_registration_date)}{a.licence_expiry_date?` · expires ${date(a.licence_expiry_date)}`:""}</dd></>}<dt>Trade Licence</dt><dd>{a.trade_licence_number??"—"}</dd><dt>e-TIN</dt><dd>{a.etin_number??"—"}</dd><dt>BIN/VAT</dt><dd>{a.bin_vat_number??"—"}</dd></dl></section>
-      <section><h3>Documents & payment</h3>{a.documents.length?a.documents.map(d=><p key={d.kind}>{adminDocumentLabels[d.kind]}: {d.filename} ({(d.size/1024).toFixed(1)} KB) <button type="button" className="tx-link" onClick={()=>void openDocument(viewing.user,d.kind)}>Open</button></p>):<p>No documents uploaded.</p>}<dl><dt>Payment</dt><dd>{paid?`${paid.method} · ৳${(paid.amount/100).toLocaleString("en-US")} ${paid.currency} · ${paid.paid_at?new Date(paid.paid_at).toLocaleString():""}`:a.payments.length?`${a.payments.length} failed attempt(s)`:"Not paid"}</dd>{a.review_note&&<><dt>Review note</dt><dd>{a.review_note}</dd></>}</dl></section>
-    </div><button type="button" className="tx-secondary" onClick={()=>setViewing(null)}>Close</button></section>;})()}{approvalEmail&&<section className="tx-card tx-email-preview"><h3>Approval email sent</h3><p><b>Subject:</b> Your Tradexa Business Account Has Been Verified!</p><p>Sent to {approvalEmail}. When they next log in with their password, they'll receive a one-time code by email to finish signing in.</p><small>Requesting additional information is not connected to the server yet.</small></section>}</div>;
 }
 
 function PageHead({eyebrow,title,sub}:{eyebrow:string,title:string,sub:string}){return <div className="tx-page-head"><span>{eyebrow}</span><h1>{title}</h1><p>{sub}</p></div>}

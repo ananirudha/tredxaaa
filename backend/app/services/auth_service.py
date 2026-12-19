@@ -23,7 +23,15 @@ from app.core.security import (
     now_utc,
     verify_password,
 )
-from app.models import OtpPurpose, RefreshToken, Role, User, VerificationStatus
+from app.models import (
+    AccountStatus,
+    AuditOutcome,
+    OtpPurpose,
+    RefreshToken,
+    Role,
+    User,
+    VerificationStatus,
+)
 from app.models.enums import STAFF_ROLES
 from app.schemas.auth import LoginIn, RegisterIn
 from app.schemas.common import role_from_display
@@ -189,6 +197,65 @@ async def logout_all(db: AsyncSession, user: User, client: ClientInfo) -> None:
     )
 
 
+async def list_sessions(db: AsyncSession, user: User) -> list[RefreshToken]:
+    """The newest unrevoked, unexpired token of each session family (one per device)."""
+    rows = await db.scalars(
+        select(RefreshToken)
+        .where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now_utc(),
+        )
+        .order_by(RefreshToken.created_at.desc())
+    )
+    seen: set[uuid.UUID] = set()
+    sessions = []
+    for token in rows:
+        if token.family_id not in seen:
+            seen.add(token.family_id)
+            sessions.append(token)
+    return sessions
+
+
+async def first_login_times(db: AsyncSession, family_ids: list[uuid.UUID]) -> dict[uuid.UUID, Any]:
+    from sqlalchemy import func
+
+    if not family_ids:
+        return {}
+    rows = await db.execute(
+        select(RefreshToken.family_id, func.min(RefreshToken.created_at))
+        .where(RefreshToken.family_id.in_(family_ids))
+        .group_by(RefreshToken.family_id)
+    )
+    return {family: started for family, started in rows}
+
+
+async def revoke_session(
+    db: AsyncSession, user: User, family_id: uuid.UUID, client: ClientInfo
+) -> None:
+    """Sign out one device. Another user's family id behaves as if it did not exist."""
+    result = await db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.family_id == family_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now_utc())
+    )
+    if not getattr(result, "rowcount", 0):
+        raise AppError(404, "NOT_FOUND", "Session not found.")
+    audit_service.record(
+        db,
+        "auth.session_revoked",
+        actor_id=user.id,
+        target_user_id=user.id,
+        ip=client.ip,
+        entity_type="session",
+        entity_id=family_id,
+    )
+
+
 # ---- registration ----------------------------------------------------------
 
 
@@ -288,6 +355,30 @@ async def _apply_status_rules(
     return await start_session(db, user, remember_me=remember_me, client=client)
 
 
+def _account_blocked(user: User) -> AppError:
+    from app.core.deps import DEACTIVATED_MESSAGE, SUSPENDED_MESSAGE
+
+    if user.account_status is AccountStatus.SUSPENDED:
+        return AppError(403, "ACCOUNT_SUSPENDED", SUSPENDED_MESSAGE, persist=True)
+    return AppError(403, "ACCOUNT_DEACTIVATED", DEACTIVATED_MESSAGE, persist=True)
+
+
+def _record_login_failure(
+    db: AsyncSession, user: User | None, client: ClientInfo, reason: str
+) -> None:
+    # No email in the row: an unknown address is recorded without revealing what was typed.
+    audit_service.record(
+        db,
+        "auth.login_failed",
+        target_user_id=user.id if user else None,
+        ip=client.ip,
+        outcome=AuditOutcome.FAILURE,
+        entity_type="user" if user else None,
+        entity_id=user.id if user else None,
+        details={"reason": reason, "method": "password"},
+    )
+
+
 async def login(db: AsyncSession, data: LoginIn, client: ClientInfo) -> LoginResult:
     settings = get_settings()
     now = now_utc()
@@ -303,7 +394,12 @@ async def login(db: AsyncSession, data: LoginIn, client: ClientInfo) -> LoginRes
         )
 
     password_ok = verify_password(data.password, user.password_hash if user else None)
+    if user is not None and password_ok and not user.is_active:
+        # Only after a correct password, so the message never reveals that an email exists.
+        _record_login_failure(db, user, client, "account_" + user.account_status.value.lower())
+        raise _account_blocked(user)
     if user is None or not password_ok or not user.is_active:
+        _record_login_failure(db, user, client, "invalid_credentials")
         if user is not None and user.is_active:
             user.failed_login_count += 1
             if user.failed_login_count >= settings.LOGIN_MAX_FAILURES:
@@ -404,7 +500,7 @@ async def google_login(
         )
 
     if not user.is_active:
-        raise AppError(403, "ACCOUNT_DISABLED", "This account has been deactivated.")
+        raise _account_blocked(user)
     return await _apply_status_rules(
         db, user, remember_me=remember_me, client=client, method="google"
     )

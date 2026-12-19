@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import CITEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
-from app.models.enums import Role, VerificationStatus
+from app.models.enums import AccountStatus, Role, VerificationStatus
 
 
 class User(TimestampMixin, Base):
@@ -27,10 +27,20 @@ class User(TimestampMixin, Base):
     email_verified_at: Mapped[datetime | None]
     must_change_password: Mapped[bool] = mapped_column(default=False, server_default="false")
     google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
-    is_active: Mapped[bool] = mapped_column(default=True, server_default="true")
+    # Replaces the former is_active flag: only ACTIVE accounts can log in or use the API.
+    account_status: Mapped[AccountStatus] = mapped_column(
+        Enum(AccountStatus, name="account_status"),
+        default=AccountStatus.ACTIVE,
+        server_default=AccountStatus.ACTIVE.value,
+        index=True,
+    )
     failed_login_count: Mapped[int] = mapped_column(default=0, server_default="0")
     locked_until: Mapped[datetime | None]
     last_login_at: Mapped[datetime | None]
+
+    @property
+    def is_active(self) -> bool:
+        return self.account_status is AccountStatus.ACTIVE
 
     @property
     def full_name(self) -> str:
