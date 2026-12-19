@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { adminApi, authApi, isOtpRequired, type AdminUser, type Role, type VerificationState } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
+import { bdMobileError, binError, documentError, emailError, etinError, expiryDateError, pastDateError, personNameError, phoneError, placeError, referenceError, requiredError, websiteError } from "./validation";
 
 export type BusinessRole = "Importer" | "Exporter" | "C&F Agent";
 
@@ -10,25 +11,40 @@ const accountDescriptions: Record<BusinessRole, string> = {
   "C&F Agent": "Register a customs and freight agency with professional licence details.",
 };
 
-function Field({ label, required, children, className = "" }: { label: string; required?: boolean; children: React.ReactNode; className?: string }) {
-  return <label className={`tx-field ${className}`}><span>{label}{required && <b>*</b>}</span>{children}</label>;
+function Field({ label, required, children, className = "", error }: { label: string; required?: boolean; children: React.ReactNode; className?: string; error?: string }) {
+  return <label className={`tx-field ${error ? "invalid" : ""} ${className}`}><span>{label}{required && <b>*</b>}</span>{children}{error && <small className="tx-field-error" role="alert">{error}</small>}</label>;
 }
 
-function UploadBox({ title, onFile }: { title: string; onFile: (file: File) => void }) {
-  const [file, setFile] = useState<File>();
+function UploadBox({ title, file, error, onFile }: { title: string; file?: File; error?: string; onFile: (file: File) => void }) {
   const accept = (event: React.ChangeEvent<HTMLInputElement>) => {
     const selected = event.target.files?.[0];
-    if (selected) { setFile(selected); onFile(selected); }
+    if (selected) onFile(selected);
+    event.target.value = "";
   };
-  return <div className="tx-upload"><input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={accept}/><strong>{title}</strong><p>PDF, JPG or PNG · drag & drop or browse</p>{file && <div className="tx-file"><span>{file.name}</span><small>{(file.size / 1024).toFixed(1)} KB</small></div>}</div>;
+  return <div className={`tx-upload ${error ? "invalid" : ""}`} data-invalid={error ? "true" : undefined}><input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={accept} aria-label={title} aria-invalid={error ? true : undefined}/><strong>{title}</strong><p>PDF, JPG or PNG · up to 10 MB · drag & drop or browse</p>{file && <div className="tx-file"><span>{file.name}</span><small>{(file.size / 1024).toFixed(1)} KB</small></div>}{error && <small className="tx-field-error" role="alert">{error}</small>}</div>;
 }
+
+type RegistrationForm = {
+  fullName: string; email: string; mobile: string; designation: string;
+  companyName: string; businessType: string; address: string; district: string; city: string; country: string; contactNumber: string; website: string;
+  licenceNumber: string; registrationDate: string; expiryDate: string; issuingAuthority: string; licenceIssueDate: string; licenceExpiryDate: string; customsStation: string;
+  tradeLicence: string; etin: string; bin: string;
+};
+type FormErrors = Partial<Record<keyof RegistrationForm | "Licence" | "Trade" | "TIN" | "BIN", string>>;
 
 export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRole: BusinessRole; draft: RegistrationDraft; onComplete: (role: BusinessRole) => void }) {
   const auth = useAuth();
-  const [role, setRole] = useState<BusinessRole>(initialRole);
+  const [role] = useState<BusinessRole>(initialRole);
   const [step, setStep] = useState(1);
   const [files, setFiles] = useState<Record<string, File>>({});
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
+  const [form, setForm] = useState<RegistrationForm>({
+    fullName: `${draft.firstName} ${draft.lastName}`.trim(), email: draft.email, mobile: "", designation: "",
+    companyName: "", businessType: "", address: "", district: "", city: "", country: "Bangladesh", contactNumber: "", website: "",
+    licenceNumber: "", registrationDate: "", expiryDate: "", issuingAuthority: "", licenceIssueDate: "", licenceExpiryDate: "", customsStation: "",
+    tradeLicence: "", etin: "", bin: "",
+  });
   const [payment, setPayment] = useState("bKash");
   const [paymentState, setPaymentState] = useState<"idle" | "processing" | "success" | "failed">("idle");
   const [successModal,setSuccessModal]=useState(false);
@@ -40,14 +56,94 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
   const [verificationError,setVerificationError]=useState("");
   useEffect(()=>{ if(step===8) setSuccessModal(true); },[step]);
   const steps = ["Account Type", "Personal", "Business", "Legal", "Documents", "Review", "Payment", "Confirmation"];
-  const next = () => { setError(""); setStep(s => Math.min(8, s + 1)); };
+  const isAgent = role === "C&F Agent";
+  const licenceShort = role === "Importer" ? "IRC" : "ERC";
+  const legalTitle = role === "Importer" ? "IRC number" : role === "Exporter" ? "ERC number" : "C&F Agent Licence number";
+  const licenceDocument = isAgent ? "C&F Agent Licence" : role === "Importer" ? "IRC certificate" : "ERC certificate";
+
+  const validateStep = (current: number, values: RegistrationForm = form): FormErrors => {
+    const errors: FormErrors = {};
+    if (current === 2) {
+      errors.fullName = personNameError(values.fullName);
+      errors.email = emailError(values.email);
+      errors.mobile = bdMobileError(values.mobile);
+      errors.designation = requiredError(values.designation, "your designation", 2, 100);
+    } else if (current === 3) {
+      errors.companyName = requiredError(values.companyName, isAgent ? "the C&F agency name" : "the registered company name");
+      errors.businessType = requiredError(values.businessType, isAgent ? "the registered business name" : "the business type");
+      errors.address = requiredError(values.address, "the address", 5, 300);
+      errors.district = placeError(values.district, "the district");
+      errors.city = placeError(values.city, "the city");
+      errors.country = placeError(values.country, "the country");
+      if (!isAgent) {
+        errors.contactNumber = phoneError(values.contactNumber);
+        errors.website = websiteError(values.website);
+      }
+    } else if (current === 4) {
+      errors.licenceNumber = referenceError(values.licenceNumber, legalTitle);
+      if (isAgent) {
+        errors.issuingAuthority = requiredError(values.issuingAuthority, "the issuing authority");
+        errors.licenceIssueDate = pastDateError(values.licenceIssueDate, "licence issue date");
+        errors.licenceExpiryDate = expiryDateError(values.licenceExpiryDate, values.licenceIssueDate, "licence expiry date", true);
+        errors.customsStation = requiredError(values.customsStation, "the customs station or jurisdiction");
+      } else {
+        errors.registrationDate = pastDateError(values.registrationDate, `${licenceShort} registration date`);
+        errors.expiryDate = expiryDateError(values.expiryDate, values.registrationDate, `${licenceShort} expiry date`, false);
+      }
+      errors.tradeLicence = referenceError(values.tradeLicence, "Trade Licence number");
+      errors.etin = etinError(values.etin);
+      errors.bin = binError(values.bin);
+    } else if (current === 5) {
+      errors.Licence = documentError(files.Licence, licenceDocument, true);
+      errors.Trade = documentError(files.Trade, "Trade Licence", true);
+      errors.TIN = documentError(files.TIN, "e-TIN certificate", true);
+      errors.BIN = documentError(files.BIN, "BIN certificate", false);
+    }
+    return Object.fromEntries(Object.entries(errors).filter(([, message]) => message)) as FormErrors;
+  };
+
+  const update = (name: keyof RegistrationForm) => (event: React.ChangeEvent<HTMLInputElement>) => {
+    const values = { ...form, [name]: event.target.value };
+    setForm(values);
+    // Once a field has been flagged, re-check it as the person corrects it.
+    if (fieldErrors[name]) setFieldErrors((current) => ({ ...current, [name]: validateStep(step, values)[name] }));
+  };
+  const input = (name: keyof RegistrationForm) => ({
+    name,
+    value: form[name],
+    onChange: update(name),
+    "aria-invalid": fieldErrors[name] ? true : undefined,
+  });
+  const chooseFile = (key: "Licence" | "Trade" | "TIN" | "BIN", label: string, required: boolean) => (file: File) => {
+    setFiles((current) => ({ ...current, [key]: file }));
+    setFieldErrors((current) => ({ ...current, [key]: documentError(file, label, required) }));
+  };
+
+  const next = () => {
+    const errors = validateStep(step);
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) {
+      setError("Please fix the highlighted fields to continue.");
+      window.requestAnimationFrame(() => {
+        const first = window.document.querySelector<HTMLElement>(".tx-reg-main [aria-invalid='true'], .tx-reg-main [data-invalid='true']");
+        first?.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (first instanceof HTMLInputElement) first.focus({ preventScroll: true });
+      });
+      return;
+    }
+    setError("");
+    setStep(s => Math.min(8, s + 1));
+    window.scrollTo({ top: 0 });
+  };
+  const back = () => { setError(""); setFieldErrors({}); setStep(s => Math.max(1, s - 1)); };
   const pay = () => {
     setPaymentState("processing");
     window.setTimeout(() => setPaymentState("success"), 700);
   };
   const sendCode = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!verificationEmail.trim()) { setVerificationError("Enter an email address."); return; }
+    const problem = emailError(verificationEmail);
+    if (problem) { setVerificationError(problem); return; }
     setVerificationBusy(true);
     try {
       await authApi.sendEmailOtp(verificationEmail.trim());
@@ -68,6 +164,7 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
       const { email_verification_token } = await authApi.verifyEmailOtp(email, verificationOtp);
       // The account is created only once the email address is proven.
       await auth.register({ ...draft, email, role }, email_verification_token);
+      setForm((current) => ({ ...current, email }));
       setVerificationError("");
       setEmailVerified(true);
     } catch (verifyError) {
@@ -76,7 +173,7 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
       setVerificationBusy(false);
     }
   };
-  const legalTitle = role === "Importer" ? "IRC number" : role === "Exporter" ? "ERC number" : "C&F Agent Licence number";
+  const formatDate = (value: string) => value ? new Date(`${value}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "—";
   if (!emailVerified) return <div className="tx-registration tx-email-verification">
     <header className="tx-reg-header"><div className="logo"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></div><span>Email verification</span></header>
     <main className="tx-email-verification-main">
@@ -84,14 +181,14 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
         <span className="tx-pending-kicker">VERIFY YOUR EMAIL</span>
         <h1>{otpSent ? "Enter your verification code" : "Confirm your email address"}</h1>
         <p>{otpSent ? `A 6-digit verification code was sent to ${verificationEmail}.` : "We will send a 6-digit verification code to continue registration."}</p>
-        {!otpSent ? <form onSubmit={sendCode}>
-          <Field label="Email address" required><input type="email" required value={verificationEmail} onChange={event=>setVerificationEmail(event.target.value)} placeholder="name@company.com"/></Field>
-          {verificationError&&<p className="tx-error">{verificationError}</p>}
-          <button className="tx-primary" type="submit" disabled={verificationBusy}>Send verification code</button>
-        </form> : <form onSubmit={(event)=>{event.preventDefault();void verifyAndRegister();}}>
+        {!otpSent ? <form onSubmit={sendCode} noValidate>
+          <Field label="Email address" required><input type="email" autoComplete="email" value={verificationEmail} onChange={event=>{setVerificationEmail(event.target.value);setVerificationError("");}} placeholder="name@company.com" aria-invalid={verificationError ? true : undefined}/></Field>
+          {verificationError&&<p className="tx-error" role="alert">{verificationError}</p>}
+          <button className="tx-primary" type="submit" disabled={verificationBusy}>{verificationBusy ? "Sending…" : "Send verification code"}</button>
+        </form> : <form onSubmit={(event)=>{event.preventDefault();void verifyAndRegister();}} noValidate>
           <Field label="One-time code" required><input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={verificationOtp} onChange={event=>setVerificationOtp(event.target.value.replace(/\D/g,""))} placeholder="6-digit code"/></Field>
-          {verificationError&&<p className="tx-error">{verificationError}</p>}
-          <button className="tx-primary" type="submit" disabled={verificationBusy}>Verify and continue</button>
+          {verificationError&&<p className="tx-error" role="alert">{verificationError}</p>}
+          <button className="tx-primary" type="submit" disabled={verificationBusy}>{verificationBusy ? "Verifying…" : "Verify and continue"}</button>
           <button className="tx-secondary" type="button" onClick={()=>{setOtpSent(false);setVerificationOtp("");setVerificationError("");}}>Change email</button>
         </form>}
         <small>The code expires in 10 minutes. Check your spam folder if it doesn't arrive.</small>
@@ -102,39 +199,41 @@ export function RegistrationFlow({ initialRole, draft, onComplete }: { initialRo
     <header className="tx-reg-header"><div className="logo"><span className="logo-mark"><span/><span/><span/></span><span>Trade<strong>xa</strong></span></div><span>Business registration</span></header>
     <div className="tx-stepper">{steps.map((label,i)=><div key={label} className={i+1===step?"active":i+1<step?"done":""}><b>{i+1}</b><span>{label}</span></div>)}</div>
     <main className="tx-reg-main">
+      <form id="tx-registration-step" noValidate onSubmit={(event) => { event.preventDefault(); if (step < 7) next(); }}>
       {step === 1 && <><div className="tx-section-heading"><h1>Account type confirmed</h1><p>Your selected account type is carried automatically throughout this application.</p></div><div className="tx-account tx-account-readonly"><span className="tx-account-icon">{role==="Importer"?"IN":role==="Exporter"?"EX":"C&F"}</span><h2>{role}</h2><p>{accountDescriptions[role]}</p><em>Selected account · read only</em></div></>}
       {step === 2 && <><div className="tx-section-heading"><h1>Personal information</h1><p>Tell us who will manage this {role.toLowerCase()} account.</p></div><div className="tx-form-grid">
-        <Field label="Full name" required><input required placeholder="Full name"/></Field><Field label="Email address" required><input type="email" required placeholder="name@company.com"/></Field>
-        <Field label="Mobile number" required><input type="tel" required placeholder="+880"/></Field><Field label={role==="C&F Agent"?"Designation":"Company designation"} required><input required placeholder="Designation"/></Field>
+        <Field label="Full name" required error={fieldErrors.fullName}><input {...input("fullName")} autoComplete="name" placeholder="Full name"/></Field><Field label="Email address" required error={fieldErrors.email}><input {...input("email")} type="email" autoComplete="email" placeholder="name@company.com"/></Field>
+        <Field label="Mobile number" required error={fieldErrors.mobile}><input {...input("mobile")} type="tel" inputMode="tel" autoComplete="tel" placeholder="+880"/></Field><Field label={isAgent?"Designation":"Company designation"} required error={fieldErrors.designation}><input {...input("designation")} autoComplete="organization-title" placeholder="Designation"/></Field>
       </div></>}
       {step === 3 && <><div className="tx-section-heading"><h1>Business information</h1><p>Provide your registered business address.</p></div><div className="tx-form-grid">
-        <Field label={role==="C&F Agent"?"C&F agency name":"Registered company name"} required><input required/></Field><Field label={role==="C&F Agent"?"Registered business name":"Business type"} required><input required/></Field>
-        <Field label="Address" required className="tx-span"><input required/></Field><Field label="District" required><input required/></Field><Field label="City" required><input required/></Field>
-        <Field label="Country" required><input required defaultValue="Bangladesh"/></Field>{role!=="C&F Agent"&&<Field label="Business contact number" required><input required/></Field>}
-        {role!=="C&F Agent"&&<Field label="Website (optional)"><input type="url" placeholder="https://"/></Field>}
+        <Field label={isAgent?"C&F agency name":"Registered company name"} required error={fieldErrors.companyName}><input {...input("companyName")} autoComplete="organization"/></Field><Field label={isAgent?"Registered business name":"Business type"} required error={fieldErrors.businessType}><input {...input("businessType")}/></Field>
+        <Field label="Address" required className="tx-span" error={fieldErrors.address}><input {...input("address")} autoComplete="street-address"/></Field><Field label="District" required error={fieldErrors.district}><input {...input("district")}/></Field><Field label="City" required error={fieldErrors.city}><input {...input("city")} autoComplete="address-level2"/></Field>
+        <Field label="Country" required error={fieldErrors.country}><input {...input("country")} autoComplete="country-name"/></Field>{!isAgent&&<Field label="Business contact number" required error={fieldErrors.contactNumber}><input {...input("contactNumber")} type="tel" inputMode="tel"/></Field>}
+        {!isAgent&&<Field label="Website (optional)" error={fieldErrors.website}><input {...input("website")} type="url" inputMode="url" placeholder="https://"/></Field>}
       </div></>}
       {step === 4 && <><div className="tx-section-heading"><h1>Legal information</h1><p>Enter licence and tax details for verification.</p></div><div className="tx-form-grid">
-        <Field label={legalTitle} required><input required/></Field>{role==="C&F Agent"?<Field label="Issuing authority" required><input required/></Field>:<Field label={`${role==="Importer"?"IRC":"ERC"} registration date`} required><input type="date" required/></Field>}
-        {role==="C&F Agent" ? <><Field label="Licence issue date" required><input type="date" required/></Field><Field label="Licence expiry date" required><input type="date" required/></Field><Field label="Customs station/jurisdiction" required><input required/></Field></> :
-          <><Field label={`${role==="Importer"?"IRC":"ERC"} expiry date (if applicable)`}><input type="date"/></Field></>}
-        <Field label="Trade Licence number" required><input required/></Field><Field label="e-TIN number" required><input required/></Field><Field label="BIN/VAT number (optional)"><input/></Field>
+        <Field label={legalTitle} required error={fieldErrors.licenceNumber}><input {...input("licenceNumber")}/></Field>{isAgent?<Field label="Issuing authority" required error={fieldErrors.issuingAuthority}><input {...input("issuingAuthority")}/></Field>:<Field label={`${licenceShort} registration date`} required error={fieldErrors.registrationDate}><input {...input("registrationDate")} type="date"/></Field>}
+        {isAgent ? <><Field label="Licence issue date" required error={fieldErrors.licenceIssueDate}><input {...input("licenceIssueDate")} type="date"/></Field><Field label="Licence expiry date" required error={fieldErrors.licenceExpiryDate}><input {...input("licenceExpiryDate")} type="date"/></Field><Field label="Customs station/jurisdiction" required error={fieldErrors.customsStation}><input {...input("customsStation")}/></Field></> :
+          <><Field label={`${licenceShort} expiry date (if applicable)`} error={fieldErrors.expiryDate}><input {...input("expiryDate")} type="date"/></Field></>}
+        <Field label="Trade Licence number" required error={fieldErrors.tradeLicence}><input {...input("tradeLicence")}/></Field><Field label="e-TIN number" required error={fieldErrors.etin}><input {...input("etin")} inputMode="numeric" maxLength={14}/></Field><Field label="BIN/VAT number (optional)" error={fieldErrors.bin}><input {...input("bin")} inputMode="numeric" maxLength={16}/></Field>
       </div></>}
       {step === 5 && <><div className="tx-section-heading"><h1>Document upload</h1><p>Upload clear, readable copies. PDF, JPG and PNG are supported.</p></div><div className="tx-upload-grid">
-        <UploadBox title={role==="C&F Agent"?"C&F Agent Licence":role==="Importer"?"IRC certificate":"ERC certificate"} onFile={f=>setFiles(v=>({...v,"Licence":f}))}/>
-        <UploadBox title="Trade Licence" onFile={f=>setFiles(v=>({...v,"Trade":f}))}/><UploadBox title="e-TIN certificate" onFile={f=>setFiles(v=>({...v,"TIN":f}))}/><UploadBox title="BIN certificate (optional)" onFile={f=>setFiles(v=>({...v,"BIN":f}))}/>
+        <UploadBox title={`${licenceDocument} *`} file={files.Licence} error={fieldErrors.Licence} onFile={chooseFile("Licence", licenceDocument, true)}/>
+        <UploadBox title="Trade Licence *" file={files.Trade} error={fieldErrors.Trade} onFile={chooseFile("Trade", "Trade Licence", true)}/><UploadBox title="e-TIN certificate *" file={files.TIN} error={fieldErrors.TIN} onFile={chooseFile("TIN", "e-TIN certificate", true)}/><UploadBox title="BIN certificate (optional)" file={files.BIN} error={fieldErrors.BIN} onFile={chooseFile("BIN", "BIN certificate", false)}/>
       </div></>}
       {step === 6 && <><div className="tx-section-heading"><h1>Review application</h1><p>Confirm the information below before payment.</p></div><div className="tx-review">
-        <section><h3>Account & personal</h3><button onClick={()=>setStep(2)}>Edit personal</button><dl><dt>Account type</dt><dd>{role}</dd><dt>Applicant</dt><dd>Application details</dd></dl></section>
-        <section><h3>Business & legal</h3><button onClick={()=>setStep(3)}>Edit business</button><dl><dt>Country</dt><dd>Bangladesh</dd><dt>Legal identifier</dt><dd>{legalTitle}</dd></dl></section>
-        <section><h3>Documents</h3><button onClick={()=>setStep(5)}>Edit documents</button>{Object.keys(files).length ? Object.entries(files).map(([k,f])=><p key={k}>{k}: {f.name} ({(f.size/1024).toFixed(1)} KB)</p>) : <p>No documents selected in this demo.</p>}</section>
+        <section><h3>Account & personal</h3><button type="button" onClick={()=>setStep(2)}>Edit personal</button><dl><dt>Account type</dt><dd>{role}</dd><dt>Applicant</dt><dd>{form.fullName}</dd><dt>Email</dt><dd>{form.email}</dd><dt>Mobile</dt><dd>{form.mobile}</dd><dt>Designation</dt><dd>{form.designation}</dd></dl></section>
+        <section><h3>Business & legal</h3><button type="button" onClick={()=>setStep(3)}>Edit business</button><dl><dt>{isAgent?"C&F agency":"Company"}</dt><dd>{form.companyName}</dd><dt>Address</dt><dd>{[form.address, form.city, form.district, form.country].filter(Boolean).join(", ")}</dd>{!isAgent&&<><dt>Contact number</dt><dd>{form.contactNumber}</dd></>}<dt>{legalTitle}</dt><dd>{form.licenceNumber}</dd>{isAgent?<><dt>Licence validity</dt><dd>{formatDate(form.licenceIssueDate)} – {formatDate(form.licenceExpiryDate)}</dd></>:<><dt>{licenceShort} registered</dt><dd>{formatDate(form.registrationDate)}{form.expiryDate?` · expires ${formatDate(form.expiryDate)}`:""}</dd></>}<dt>Trade Licence</dt><dd>{form.tradeLicence}</dd><dt>e-TIN</dt><dd>{form.etin}</dd>{form.bin&&<><dt>BIN/VAT</dt><dd>{form.bin}</dd></>}</dl></section>
+        <section><h3>Documents</h3><button type="button" onClick={()=>setStep(5)}>Edit documents</button>{Object.entries(files).map(([k,f])=><p key={k}>{k}: {f.name} ({(f.size/1024).toFixed(1)} KB)</p>)}</section>
       </div></>}
-      {step === 7 && <><div className="tx-section-heading"><h1>Registration payment</h1><p>Frontend demonstration only. No real payment will be processed.</p></div><div className="tx-payment-layout"><div className="tx-payment-methods">{["bKash","Nagad","Debit/Credit card"].map(m=><button key={m} className={payment===m?"selected":""} onClick={()=>setPayment(m)}><b>{m}</b><span>{m==="bKash"?"Mobile payment":m==="Nagad"?"Mobile payment":"Card payment"}</span></button>)}</div><aside><h3>Payment summary</h3><dl><dt>Registration fee</dt><dd>৳1,000</dd><dt>Processing</dt><dd>৳0</dd><dt>Total</dt><dd>৳1,000 BDT</dd></dl>{paymentState==="failed"?<p className="tx-error">Mock payment failed. Please try again.</p>:null}<button className="tx-primary" onClick={pay} disabled={paymentState==="processing"}>{paymentState==="processing"?"Processing mock payment…":paymentState==="success"?"Payment successful":"Confirm Payment"}</button><button className="tx-link" onClick={()=>setPaymentState("failed")}>Simulate failed payment</button></aside></div>{paymentState==="success"&&<button className="tx-primary tx-continue" onClick={next}>Continue to confirmation</button>}</>}
-      {step === 8 && <div className="tx-success"><span>✓</span><h1>Application submitted</h1><p>Your mock payment and application have been recorded locally for demonstration.</p><div><b>Application ID</b><strong>TRX-2026-1042</strong></div><button className="tx-primary" onClick={()=>onComplete(role)}>View verification status</button>
-        {successModal&&<div className="tx-success-modal-backdrop"><div className="tx-success-modal" role="dialog" aria-modal="true"><span className="tx-success-icon">✓</span><h2>Application Submitted Successfully!</h2><p>Thank you for registering with Tradexa!<br/><br/>Your business registration and submitted documents have been received successfully.<br/><br/>Our verification team will carefully review your information and submitted documents. The verification process may take up to 24 hours.<br/><br/>You will receive an email notification once your business has been successfully verified.<br/><br/>Thank you for your patience!</p><b>Expected review: up to 24 hours</b><button className="tx-primary" onClick={()=>{setSuccessModal(false);onComplete(role);}}>Continue to Tradexa</button></div></div>}
+      {step === 7 && <><div className="tx-section-heading"><h1>Registration payment</h1><p>Frontend demonstration only. No real payment will be processed.</p></div><div className="tx-payment-layout"><div className="tx-payment-methods">{["bKash","Nagad","Debit/Credit card"].map(m=><button type="button" key={m} className={payment===m?"selected":""} onClick={()=>setPayment(m)}><b>{m}</b><span>{m==="bKash"?"Mobile payment":m==="Nagad"?"Mobile payment":"Card payment"}</span></button>)}</div><aside><h3>Payment summary</h3><dl><dt>Registration fee</dt><dd>৳1,000</dd><dt>Processing</dt><dd>৳0</dd><dt>Total</dt><dd>৳1,000 BDT</dd></dl>{paymentState==="failed"?<p className="tx-error">Mock payment failed. Please try again.</p>:null}<button type="button" className="tx-primary" onClick={pay} disabled={paymentState==="processing"}>{paymentState==="processing"?"Processing mock payment…":paymentState==="success"?"Payment successful":"Confirm Payment"}</button><button type="button" className="tx-link" onClick={()=>setPaymentState("failed")}>Simulate failed payment</button></aside></div>{paymentState==="success"&&<button type="button" className="tx-primary tx-continue" onClick={next}>Continue to confirmation</button>}</>}
+      {step === 8 && <div className="tx-success"><span>✓</span><h1>Application submitted</h1><p>Your mock payment and application have been recorded locally for demonstration.</p><div><b>Application ID</b><strong>TRX-2026-1042</strong></div><button type="button" className="tx-primary" onClick={()=>onComplete(role)}>View verification status</button>
+        {successModal&&<div className="tx-success-modal-backdrop"><div className="tx-success-modal" role="dialog" aria-modal="true"><span className="tx-success-icon">✓</span><h2>Application Submitted Successfully!</h2><p>Thank you for registering with Tradexa!<br/><br/>Your business registration and submitted documents have been received successfully.<br/><br/>Our verification team will carefully review your information and submitted documents. The verification process may take up to 24 hours.<br/><br/>You will receive an email notification once your business has been successfully verified.<br/><br/>Thank you for your patience!</p><b>Expected review: up to 24 hours</b><button type="button" className="tx-primary" onClick={()=>{setSuccessModal(false);onComplete(role);}}>Continue to Tradexa</button></div></div>}
       </div>}
-      {error && <p className="tx-error">{error}</p>}
+      </form>
+      {error && <p className="tx-error" role="alert">{error}</p>}
     </main>
-    {step < 8 && <footer className="tx-reg-footer"><button className="tx-secondary" onClick={()=>step===1?setRole(initialRole):setStep(s=>s-1)} disabled={step===1}>Back</button><button className="tx-primary" onClick={step===7?(paymentState==="success"?next:()=>setError("Complete the mock payment first.")):next}>{step===6?"Proceed to payment":"Next"}</button></footer>}
+    {step < 8 && <footer className="tx-reg-footer"><button type="button" className="tx-secondary" onClick={back} disabled={step===1}>Back</button>{step===7 ? <button type="button" className="tx-primary" onClick={paymentState==="success"?next:()=>setError("Complete the mock payment first.")}>Next</button> : <button type="submit" form="tx-registration-step" className="tx-primary">{step===6?"Proceed to payment":"Next"}</button>}</footer>}
   </div>;
 }
 
@@ -159,8 +258,8 @@ export function PasswordLogin({ onTemporarySuccess, onNormalSuccess }: { onTempo
   const [password,setPassword]=useState("");
   const [show,setShow]=useState(false);
   const [error,setError]=useState("");
-  const submit=async(event:React.FormEvent)=>{event.preventDefault(); if(!identity){setError("Enter your registered email address or mobile number.");return;} try { const response=await authApi.login(identity.trim(),password,false); if(isOtpRequired(response)){setError("Your account was approved. Log in from the main sign-in page to enter your one-time code.");return;} auth.acceptSession(response); setError(""); if(response.user.must_change_password) onTemporarySuccess(); else onNormalSuccess(); } catch(loginError) { setError(loginError instanceof Error?loginError.message:"Login failed."); }};
-  return <div className="tx-password-login"><h1>Log in to Tradexa</h1><p>Log in with your registered email address and password.</p><form onSubmit={submit}><label>Email address or mobile number<input value={identity} onChange={e=>setIdentity(e.target.value)} required/></label><label>Password<div className="tx-password-field"><input type={show?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} required/><button type="button" onClick={()=>setShow(s=>!s)}>{show?"Hide":"Show"}</button></div></label>{error&&<p className="tx-error">{error}</p>}<button className="tx-primary" type="submit">Log in</button></form></div>;
+  const submit=async(event:React.FormEvent)=>{event.preventDefault(); {const problem=emailError(identity);if(problem){setError(problem);return;}} try { const response=await authApi.login(identity.trim(),password,false); if(isOtpRequired(response)){setError("Your account was approved. Log in from the main sign-in page to enter your one-time code.");return;} auth.acceptSession(response); setError(""); if(response.user.must_change_password) onTemporarySuccess(); else onNormalSuccess(); } catch(loginError) { setError(loginError instanceof Error?loginError.message:"Login failed."); }};
+  return <div className="tx-password-login"><h1>Log in to Tradexa</h1><p>Log in with your registered email address and password.</p><form onSubmit={submit}><label>Email address<input type="email" autoComplete="email" placeholder="name@company.com" value={identity} onChange={e=>{setIdentity(e.target.value);setError("");}} required/></label><label>Password<div className="tx-password-field"><input type={show?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} required/><button type="button" onClick={()=>setShow(s=>!s)}>{show?"Hide":"Show"}</button></div></label>{error&&<p className="tx-error">{error}</p>}<button className="tx-primary" type="submit">Log in</button></form></div>;
 }
 
 export function ChangePassword({ onComplete }: { onComplete: () => void }) {

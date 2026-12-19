@@ -359,3 +359,12 @@ button { cursor: pointer; }
 .verification-next-step.locked h2{display:flex;align-items:center;gap:7px;color:#33495a}
 .verification-next-step.locked p{color:var(--muted)}
 .verification-next-step.locked .primary{gap:6px}
+
+/* Registration and sign-in field validation */
+.tx-field-error{display:block;color:#b43e48;font-size:9px;font-weight:600;line-height:1.4}
+.tx-field.invalid input,.tx-field.invalid select{border-color:#c2414b;background:#fffafa}
+.tx-field.invalid input:focus,.tx-field.invalid select:focus{outline:2px solid #c2414b33}
+.tx-upload.invalid{border-color:#c2414b;background:#fffafa}
+.tx-upload .tx-field-error{margin-top:10px}
+.auth-card input[aria-invalid="true"]{border-color:#c2414b}
+.tx-reg-main>.tx-error{margin-top:18px}
