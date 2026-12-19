@@ -154,3 +154,49 @@ Real collection needs an SSLCommerz merchant account (sandbox credentials are fr
    currency equal the stored values. Only then set `SUCCEEDED`, `paid_at` and audit it.
    Make it idempotent (a repeated IPN for a settled payment is a no-op).
 5. The success/fail redirect pages only show status; they never mark a payment paid.
+
+## Deploying (Render + Vercel)
+
+The frontend stays on Vercel; the API and database run on Render. Vercel rewrites `/api/*`
+to Render, so the browser only ever talks to `https://tredxaaa.vercel.app`: requests are
+same-origin, no CORS is involved, and the httpOnly refresh cookie (`Secure` in production,
+`SameSite=Lax`, `Path=/api/auth`) is a normal first-party cookie. This is also what fixes
+"The request failed. Please try again." on the live site: until now `/api` went to Vercel,
+which has no API and answered with its own 404/405 page.
+
+1. **Storage bucket.** Create a *private* bucket and S3 credentials:
+   - Supabase: Storage -> New bucket (Public off) -> Project Settings -> Storage -> S3
+     connection -> New access key. Endpoint `https://<project>.supabase.co/storage/v1/s3`,
+     region = the project region.
+   - or Cloudflare R2: create a bucket, then an R2 API token with Object Read & Write.
+     Endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto`.
+2. **SMTP.** Production mail must really send (verification codes, "Application received").
+   Use any provider's SMTP credentials (Brevo, Resend, Amazon SES, ...) with a verified sender
+   domain for `MAIL_FROM`.
+3. **Render.** Dashboard -> New -> Blueprint -> this repository. `render.yaml` creates the
+   `tradexa-db` Postgres 16 database and the `tradexa-api` web service (root `backend/`,
+   migrations run on every start, health check `/api/health`). Fill in the values Render asks
+   for: SMTP, S3, `MAIL_FROM`, `GOOGLE_CLIENT_ID` (optional) and `SEED_ADMIN_*`.
+   `JWT_SECRET` and `OTP_HMAC_KEY` are generated. The API refuses to start without the S3
+   values (it would otherwise lose uploads on every deploy).
+4. **Seed the administrator once.** From the service's Shell tab:
+   `uv run --no-dev python -m scripts.seed`. Render's Shell needs a paid instance; on the free
+   plan run it from your machine against the database's *External* connection string:
+   `cd backend && DATABASE_URL='postgresql://...external...' SEED_ADMIN_EMAIL=... SEED_ADMIN_PASSWORD=... uv run python -m scripts.seed`.
+5. **Vercel.** Put the Render URL into `source/vercel.json`
+   (`https://<your-service>.onrender.com/api/:path*`), commit and redeploy. The Vercel project
+   root must be `source`. Leave `VITE_API_BASE_URL` unset (same origin).
+6. Check `https://tredxaaa.vercel.app/api/health` returns `{"status":"ok","db":"ok",...}`,
+   then register an account end to end.
+
+Free-tier caveats: the Render web service sleeps after 15 minutes without traffic, so the
+first request afterwards takes about a minute (the frontend may show a network error once;
+retry). Render's free PostgreSQL expires after 30 days. Payments use the mock provider until
+SSLCommerz is added (see "Payments").
+
+Client IPs (rate limits, audit logs): Uvicorn runs with `--proxy-headers
+--forwarded-allow-ips='*'`, which is safe only because the container is reachable solely
+through Render's proxy. Uvicorn then uses the left-most `X-Forwarded-For` entry. Vercel
+overwrites that header with the real client address, so requests through the site are
+attributed correctly; someone calling the `onrender.com` URL directly could forge it and
+dodge the per-IP limits (per-email and per-user limits still apply).
