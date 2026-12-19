@@ -17,6 +17,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
     UPLOAD_DIR=/app/uploads
+# Tesseract OCR reads scanned PDFs and photos during document verification.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+ && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 tradexa \
  && useradd --system --uid 10001 --gid tradexa --home-dir /app --shell /usr/sbin/nologin tradexa
 WORKDIR /app

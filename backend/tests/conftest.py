@@ -154,6 +154,12 @@ def settings() -> Any:
     return get_settings()
 
 
+@pytest.fixture(autouse=True)
+def _inline_ai_jobs(monkeypatch: pytest.MonkeyPatch, settings: Any) -> None:
+    """AI jobs (including built-in verification runs) finish inside the request in tests."""
+    monkeypatch.setattr(settings, "AI_JOBS_INLINE", True)
+
+
 async def make_user(
     db: AsyncSession,
     email: str = "user@example.com",

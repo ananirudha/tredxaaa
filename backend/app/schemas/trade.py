@@ -165,6 +165,10 @@ class IssueOut(BaseModel):
     explanation: str
     source_document: str | None
     page: int | None
+    # mismatch | missing | type | rule (built-in checks); None from the external service.
+    kind: str | None = None
+    # True when another document shows a value Tradexa can offer as a correction.
+    can_suggest: bool = True
     resolved: bool
     corrections: list[CorrectionOut]
     human_reviews: list[HumanReviewOut]
@@ -177,6 +181,9 @@ class VerificationOut(BaseModel):
     identified_document_type: str | None
     missing_documents: list[str]
     issues: list[IssueOut]
+    engine: str | None = None
+    extracted_fields: dict[str, Any] = Field(default_factory=dict)
+    notes: list[str] = Field(default_factory=list)
     recorded_at: datetime
     job_id: uuid.UUID | None
     job_status: str | None = None
@@ -215,12 +222,26 @@ class DocumentListOut(BaseModel):
     files_available: bool = True
 
 
+class DocumentValidationOut(BaseModel):
+    """Whether every required type has at least one stored file: Start AI Verification."""
+
+    complete: bool
+    required_types: list[str]
+    uploaded_types: list[str]
+    missing_types: list[str]
+    message: str | None
+
+
 class RequirementsOut(BaseModel):
     required_types: list[str]
     all_types: list[str]
     ports: list[str]
     max_file_bytes: int
     verification_available: bool
+    # "external" (configured AI service), "local" (built-in checks) or None.
+    verification_engine: str | None = None
+    # Whether scanned PDFs and images can be read (Tesseract installed on the server).
+    ocr_available: bool = False
     human_review_available: bool
     bill_of_entry_available: bool
     human_review_fee: int

@@ -243,6 +243,52 @@ export async function apiFetchBlob(path: string): Promise<Blob> {
   return await response.blob();
 }
 
+function parseXhrError(xhr: XMLHttpRequest): ApiError {
+  try {
+    const body = JSON.parse(xhr.responseText) as { error?: { code?: string; message?: string; fields?: Record<string, string> } };
+    if (body.error?.message) return new ApiError(xhr.status, body.error.code || "ERROR", body.error.message, body.error.fields);
+  } catch {
+    // not JSON
+  }
+  return new ApiError(xhr.status, "HTTP_ERROR", xhr.status >= 500 ? "Something went wrong. Please try again." : "The upload failed. Please try again.");
+}
+
+function sendUpload<T>(path: string, form: FormData, onProgress: (fraction: number) => void, signal?: AbortSignal): Promise<{ status: number; body?: T; error?: ApiError; sentToken: string | null }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const sentToken = accessToken;
+    xhr.open("POST", path.startsWith("/") ? `${API_BASE}${path}` : path);
+    xhr.withCredentials = true;
+    if (sentToken) xhr.setRequestHeader("Authorization", `Bearer ${sentToken}`);
+    xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve({ status: xhr.status, body: JSON.parse(xhr.responseText) as T, sentToken }); } catch { resolve({ status: xhr.status, error: parseXhrError(xhr), sentToken }); }
+      } else {
+        resolve({ status: xhr.status, error: parseXhrError(xhr), sentToken });
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(0, "NETWORK_ERROR", NETWORK_ERROR));
+    xhr.onabort = () => reject(new ApiError(0, "ABORTED", "The upload was cancelled."));
+    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(form);
+  });
+}
+
+/**
+ * Upload a multipart form with real progress (fetch can't report upload progress).
+ * Like apiFetch, an expired access token is refreshed once and the upload is retried.
+ */
+export async function apiUpload<T>(path: string, form: FormData, onProgress: (fraction: number) => void, signal?: AbortSignal): Promise<T> {
+  let result = await sendUpload<T>(path, form, onProgress, signal);
+  if (result.status === 401 && result.sentToken && await refreshSession()) {
+    onProgress(0);
+    result = await sendUpload<T>(path, form, onProgress, signal);
+  }
+  if (result.error) throw result.error;
+  return result.body as T;
+}
+
 export function newIdempotencyKey(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()

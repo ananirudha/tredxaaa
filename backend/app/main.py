@@ -26,11 +26,14 @@ from app.routers import (
     assignments,
     auth,
     health,
+    messages,
     notifications,
+    shipments,
     trade,
     users,
 )
 from app.services.ai.jobs import timeout_stale_jobs
+from app.services.messaging_service import MAX_ATTACHMENT_BYTES
 from app.services.periodic import periodic_checks
 
 
@@ -88,6 +91,8 @@ def create_app() -> FastAPI:
         notifications.router,
         trade.router,
         assignments.router,
+        shipments.router,
+        messages.router,
     ):
         app.include_router(router, prefix="/api")
 
@@ -112,6 +117,11 @@ def create_app() -> FastAPI:
                     r"/api/(import-requests/[^/]+/documents|assignments/[^/]+/clearance-documents)$"
                 ),
                 settings.MAX_TRADE_DOCUMENT_BYTES + 64 * 1024,
+            ),
+            (
+                "POST",
+                re.compile(r"/api/conversations/[^/]+/attachments$"),
+                MAX_ATTACHMENT_BYTES + 64 * 1024,
             ),
         ],
     )

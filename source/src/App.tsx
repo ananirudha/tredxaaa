@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CfWorkspace } from "./CfWorkspace";
-import { DocumentVerification } from "./DocumentVerification";
+import { DocumentVerification, NewImportRequestForm } from "./DocumentVerification";
+import { attentionItems, documentHealth, isActive, journey as requestJourney, requestState, shortDate, timeAgo, useImporterSnapshot } from "./importerData";
 import { AssignAgentModal, ImporterClearanceProgress } from "./ImporterClearance";
 import { AdminAI, AdminAudit, AdminConfig, AdminOverview, AdminReports, AdminTrades, AdminUsers, AdminVerification } from "./admin";
 import { errorText, formatDate, notificationsApi, startPolling, tradeApi, type Agent, type ExporterRequest, type Notification, type NotificationPreference } from "./tradeApi";
@@ -8,6 +9,10 @@ import { BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlo
 import { emailError, personNameError } from "./validation";
 import { applicationsApi, authApi, isOtpRequired, usersApi, type ApplicationStatus, type Role, type TokenResponse } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
+import { Badge, Icon, PageTitle } from "./ui";
+import { ShipmentTracking } from "./importer/ShipmentTracking";
+import { MessagesPage } from "./messages/MessagesPage";
+import { messagesApi } from "./messagesApi";
 type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Verification Status" | "BuyerRequests"
   | "AdminOverview" | "AdminUsers" | "AdminVerification" | "AdminTrades" | "AdminReports" | "AdminAI" | "AdminAudit" | "AdminConfig";
 /** Optional record to open on the page being navigated to (from notifications and cross-links). */
@@ -65,32 +70,7 @@ function isGoogleAuthUser(value: unknown): value is { name: string; email: strin
     Object.prototype.hasOwnProperty.call(roleNavigation, user.role);
 }
 
-const icons: Record<string, React.ReactNode> = {
-  grid: <><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
-  search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>,
-  file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></>,
-  box: <><path d="m21 8-9-5-9 5 9 5 9-5Z"/><path d="m3 8 9 5 9-5M3 8v8l9 5 9-5V8M12 13v8"/></>,
-  truck: <><path d="M10 17h4V5H2v12h3M14 9h4l4 4v4h-3"/><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="17.5" r="2.5"/></>,
-  ship: <><path d="M12 2v6M8 5h8"/><path d="M4 12 6 8h12l2 4-2 7H6l-2-7Z"/><path d="m2 20 2 1 4-1 4 1 4-1 4 1 2-1M7 12h10"/></>,
-  users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,
-  chat: <><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/><path d="M8 9h8M8 13h5"/></>,
-  shield: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></>,
-  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></>,
-  settings: <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21H9.6v-.09A1.7 1.7 0 0 0 8.55 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.6-1H3v-4h.09A1.7 1.7 0 0 0 4.6 8.55a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6V3h4v.09A1.7 1.7 0 0 0 15.45 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.15.6.6 1.06 1.2 1.3H21v4h-.09A1.7 1.7 0 0 0 19.4 15Z"/></>,
-  logout: <><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/><path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5"/></>,
-  plus: <path d="M12 5v14M5 12h14"/>,
-  arrow: <path d="m9 18 6-6-6-6"/>,
-  more: <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>,
-  upload: <><path d="M12 16V4M7 9l5-5 5 5"/><path d="M20 15v5H4v-5"/></>,
-  sparkle: <><path d="m12 3 1.4 4.1L17.5 8.5l-4.1 1.4L12 14l-1.4-4.1-4.1-1.4 4.1-1.4L12 3Z"/><path d="m19 15 .7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7L19 15Z"/></>,
-  check: <path d="m5 12 4 4L19 6"/>,
-  alert: <><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.4 2.5 17a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 3.4a2 2 0 0 0-3.4 0Z"/></>,
-  map: <><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></>,
-};
 
-function Icon({ name, size = 18 }: { name: string; size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{icons[name]}</svg>;
-}
 
 function PasswordField({ label, value, onChange, placeholder, autoComplete, minLength }: {
   label: string;
@@ -152,10 +132,6 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
   ],
 };
 
-const journey = [
-  ["Request created", "12 Jun"], ["Exporter matched", "13 Jun"], ["Order confirmed", "18 Jun"],
-  ["Documents review", "Today"], ["C&F clearance", "Next"], ["Shipment delivery", "Pending"],
-];
 
 const statsByRole: Record<Role, [string, string, string, string][]> = {
   Importer: [["Active imports", "12", "+2 this month", "box"], ["In transit", "5", "3 arriving soon", "truck"], ["Document health", "87%", "4 need attention", "file"], ["Open requests", "8", "21 new matches", "search"]],
@@ -165,9 +141,6 @@ const statsByRole: Record<Role, [string, string, string, string][]> = {
   Developer: [["Platform users", "2,486", "+8.4% this month", "users"], ["Pending verification", "38", "12 high priority", "shield"], ["Active trades", "624", "$18.2M declared value", "box"], ["AI reviews", "1,204", "96.8% processed", "sparkle"]],
 };
 
-function Badge({ tone = "blue", children }: { tone?: string; children: React.ReactNode }) {
-  return <span className={`badge ${tone}`}><span className="badge-dot"/>{children}</span>;
-}
 
 function Header({ role, userName, photo, unread, onMenu, onNavigate }: { role: Role; userName: string; photo: string; unread: number; onMenu: () => void; onNavigate: (page: Page) => void }) {
   const initials = userName.split(" ").filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "TX";
@@ -206,27 +179,16 @@ function Sidebar({ role, page, setPage, open, close, onLogout, onViewAs, unread 
   </aside>;
 }
 
-function PageTitle({ eyebrow, title, sub, action }: { eyebrow?: string; title: string; sub: string; action?: React.ReactNode }) {
-  return <div className="page-title"><div>{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1><p>{sub}</p></div>{action}</div>;
-}
 
-function Overview({ role, userName, go, verificationPending }: { role: Role; userName: string; go: (p: Page) => void; verificationPending?: boolean }) {
+function Overview({ role, userName, go, verificationPending }: { role: Role; userName: string; go: (p: Page, focus?: Focus) => void; verificationPending?: boolean }) {
   const [showRequest, setShowRequest] = useState(false);
+  if (role === "Importer") return <ImporterOverview go={go} verificationPending={verificationPending}/>;
   return <>
-    <PageTitle title="Greetings!" sub={role === "Importer" ? "Here’s what’s happening with your international trade operations." : `Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{role === "Importer" ? "New import request" : role === "Exporter" ? "Add product" : role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
+    <PageTitle title="Greetings!" sub={`Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{role === "Exporter" ? "Add product" : role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
     {verificationPending && <section className="dashboard-verification-notice" role="status"><div><strong>Your business application is under verification</strong><p>Registration and payment are complete. Our team is reviewing your application and may take up to 24 hours.</p></div><span>24-hour review</span></section>}
     <section className="stats-grid">
-      {statsByRole[role].map(([label, value, note, icon], i) => <article className="stat-card" key={label}><div className={`stat-icon c${i}`}><Icon name={icon}/></div><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div>{i === 2 && role === "Importer" && <div className="mini-ring">87</div>}</article>)}
+      {statsByRole[role].map(([label, value, note, icon], i) => <article className="stat-card" key={label}><div className={`stat-icon c${i}`}><Icon name={icon}/></div><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div></article>)}
     </section>
-    {role === "Importer" && <>
-      <section className="journey-card">
-        <div className="card-heading"><div><span className="kicker">PRIORITY TRADE</span><h2>Industrial raw cotton import</h2><p>Order TRX-24018 · Chattogram, Bangladesh</p></div><Badge tone="amber">Action required</Badge></div>
-        <div className="journey">
-          {journey.map(([name, date], i) => <div className={`journey-step ${i < 3 ? "done" : i === 3 ? "current" : ""}`} key={name}><div className="step-line"/><div className="step-dot">{i < 3 ? <Icon name="check" size={13}/> : i + 1}</div><strong>{name}</strong><span>{date}</span></div>)}
-        </div>
-        <div className="mismatch-banner"><span className="alert-icon"><Icon name="alert"/></span><div><strong>AI detected a document mismatch</strong><p>Quantity differs between the Commercial Invoice and Packing List. Review is required before C&F clearance.</p></div><button onClick={() => go("Documents")}>Review mismatch <Icon name="arrow" size={15}/></button></div>
-      </section>
-    </>}
     <div className="content-grid">
       <section className="panel">
         <div className="panel-title"><div><h2>{role === "C&F Agent" ? "Active clearance assignments" : role === "Administrator" ? "Verification queue" : "Recent trade activity"}</h2><p>Latest updates across your workspace</p></div><button className="text-button">View all <Icon name="arrow" size={14}/></button></div>
@@ -247,6 +209,123 @@ function Overview({ role, userName, go, verificationPending }: { role: Role; use
       </aside>
     </div>
     {showRequest && <div className="modal-backdrop" onClick={() => setShowRequest(false)}><div className="modal" onClick={(e) => e.stopPropagation()}><div className="modal-top"><div><span className="kicker">NEW REQUEST</span><h2>Create an import request</h2></div><button onClick={() => setShowRequest(false)}>×</button></div><label>Product or HS code<input placeholder="e.g. Raw cotton · 5201.00"/></label><div className="form-row"><label>Quantity<input placeholder="100 metric tons"/></label><label>Target delivery<input type="date"/></label></div><label>Destination port<select><option>Chattogram Port, Bangladesh</option><option>Mongla Port, Bangladesh</option></select></label><div className="modal-actions"><button className="secondary" onClick={() => setShowRequest(false)}>Save draft</button><button className="primary" onClick={() => { setShowRequest(false); go("Marketplace"); }}>Find matching exporters</button></div></div></div>}
+  </>;
+}
+
+function notificationIcon(kind: string): [string, string] {
+  if (kind.includes("document") || kind.includes("verification")) return ["file", "amber"];
+  if (kind.includes("assignment") || kind.includes("agent")) return ["users", "purple"];
+  if (kind.includes("review")) return ["sparkle", "green"];
+  if (kind.includes("exporter")) return ["ship", "blue"];
+  if (kind.includes("clearance") || kind.includes("stage")) return ["shield", "blue"];
+  return ["bell", "blue"];
+}
+
+function NewRequestModal({ ports, onClose, onCreated }: { ports: string[]; onClose: () => void; onCreated: (id: string) => void }) {
+  return <div className="modal-backdrop" onClick={onClose}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="overview-new-request" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-top"><div><span className="kicker">NEW REQUEST</span><h2 id="overview-new-request">Create an import request</h2><p>Tradexa gives it a reference (IR-…) that your documents, agent and exporter share.</p></div><button aria-label="Close" onClick={onClose}>×</button></div>
+    <NewImportRequestForm ports={ports} onCancel={onClose} onCreated={(created) => onCreated(created.id)}/>
+  </section></div>;
+}
+
+/** Importer home: every number and item comes from the importer's own requests, documents and notifications. */
+function ImporterOverview({ go, verificationPending }: { go: (p: Page, focus?: Focus) => void; verificationPending?: boolean }) {
+  const { data, error, needsBusiness, loading } = useImporterSnapshot();
+  const [showRequest, setShowRequest] = useState(false);
+  const requests = data?.requests ?? [];
+  const active = requests.filter(isActive);
+  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString();
+  const healthAll = active.map((r) => documentHealth(data?.lists[r.id]));
+  const totalDocs = healthAll.reduce((n, h) => n + h.total, 0);
+  const verifiedDocs = healthAll.reduce((n, h) => n + h.verified, 0);
+  const attentionDocs = healthAll.reduce((n, h) => n + h.withIssues + h.pending + h.missing, 0);
+  const checkedDocs = active.reduce((n, r) => n + (data?.lists[r.id]?.documents.filter((d) => d.verification && d.verification.status !== "PROCESSING" && d.verification.status !== "FAILED").length ?? 0), 0);
+  const healthPct = checkedDocs ? Math.round((verifiedDocs / totalDocs) * 100) : null;
+  const inClearance = requests.filter((r) => r.status === "IN_CLEARANCE");
+  const open = requests.filter((r) => r.status === "OPEN");
+  const stats: [string, string, string, string][] = [
+    ["Active imports", String(active.length), `${active.filter((r) => r.created_at >= monthStart).length} new this month`, "box"],
+    ["In clearance", String(inClearance.length), `${requests.filter((r) => r.assignment?.status === "AWAITING_ACCEPTANCE").length} awaiting agent acceptance`, "shield"],
+    ["Document health", healthPct === null ? "—" : `${healthPct}%`, totalDocs ? (checkedDocs ? `${attentionDocs} need attention` : `${totalDocs} uploaded · not verified yet`) : "No documents yet", "file"],
+    ["Open requests", String(open.length), `${open.filter((r) => !r.submitted_at).length} not verified yet`, "search"],
+  ];
+  const priority = active.find((r) => documentHealth(data?.lists[r.id]).openIssues > 0) ?? active[0];
+  const priorityList = priority ? data?.lists[priority.id] : undefined;
+  const steps = priority ? requestJourney(priority, priorityList) : [];
+  // Linking an exporter is optional, so it is never the step the importer is "on".
+  const current = steps.findIndex((step, i) => !step.done && !(i === 1 && step.note === "Optional"));
+  const priorityHealth = documentHealth(priorityList);
+  const firstIssue = priorityList?.documents.flatMap((d) => (d.verification?.issues ?? []).filter((i) => !i.resolved).map((i) => ({ issue: i, type: d.document_type })))[0];
+  const priorityState = priority ? requestState(priority, priorityList) : undefined;
+  const attention = data ? attentionItems(data).slice(0, 4) : [];
+  const notifications = data?.notifications ?? [];
+
+  return <>
+    <PageTitle title="Greetings!" sub="Here’s what’s happening with your international trade operations." action={<button className="primary" onClick={() => setShowRequest(true)} disabled={!data?.requirements || needsBusiness}><Icon name="plus" size={17}/>New import request</button>}/>
+    {verificationPending && <section className="dashboard-verification-notice" role="status"><div><strong>Your business application is under verification</strong><p>Registration and payment are complete. Our team is reviewing your application and may take up to 24 hours.</p></div><span>24-hour review</span></section>}
+    {needsBusiness && <section className="dashboard-verification-notice" role="status"><div><strong>Live trade data needs an approved importer account</strong><p>Import requests, documents and verification results appear here once the business account is approved. Staff accounts viewing this dashboard have no import requests of their own.</p></div></section>}
+    {error && <div className="verification-alert" role="alert">{error}</div>}
+    <section className="stats-grid">
+      {stats.map(([label, value, note, icon], i) => <article className="stat-card" key={label}><div className={`stat-icon c${i}`}><Icon name={icon}/></div><div><span>{label}</span><strong>{loading ? "…" : value}</strong><small>{loading ? "Loading" : note}</small></div>{i === 2 && healthPct !== null && <div className="mini-ring">{healthPct}</div>}</article>)}
+    </section>
+    {priority && priorityState && <section className="journey-card">
+      <div className="card-heading"><div><span className="kicker">PRIORITY TRADE</span><h2>{priority.title}</h2><p>{priority.reference} · {priority.port_of_entry}, from {priority.origin_country}</p></div><Badge tone={priorityState.tone}>{priorityState.label}</Badge></div>
+      <div className="journey">
+        {steps.map((step, i) => <div className={`journey-step ${step.done ? "done" : i === current ? "current" : ""}`} key={step.name}><div className="step-line"/><div className="step-dot">{step.done ? <Icon name="check" size={13}/> : i + 1}</div><strong>{step.name}</strong><span>{step.note}</span></div>)}
+      </div>
+      {priorityHealth.openIssues > 0 && firstIssue && <div className="mismatch-banner"><span className="alert-icon"><Icon name="alert"/></span><div><strong>AI verification found {priorityHealth.openIssues} open issue{priorityHealth.openIssues === 1 ? "" : "s"}</strong><p>{firstIssue.type}: {firstIssue.issue.field}. {firstIssue.issue.explanation}</p></div><button onClick={() => go("Documents", { requestId: priority.id })}>Review issues <Icon name="arrow" size={15}/></button></div>}
+    </section>}
+    {data && requests.length === 0 && <section className="verification-next-step"><div><span className="eyebrow">GET STARTED</span><h2>Create your first import request</h2><p>Each import request gets a Tradexa reference. Upload its documents, verify them and authorize a C&amp;F agent.</p></div><button className="primary" onClick={() => setShowRequest(true)} disabled={!data.requirements}>New import request</button></section>}
+    <div className="content-grid">
+      <section className="panel">
+        <div className="panel-title"><div><h2>Recent trade activity</h2><p>Latest updates across your workspace</p></div><button className="text-button" onClick={() => go("Notifications")}>View all <Icon name="arrow" size={14}/></button></div>
+        <div className="activity-list">
+          {notifications.length === 0 && <p className="verification-empty">{loading ? "Loading…" : "No activity yet. Updates on your documents, exporters and agents appear here."}</p>}
+          {notifications.map((item) => { const [icon, tone] = notificationIcon(item.kind); return <div className="activity" key={item.id}><span className={`activity-icon ${tone}`}><Icon name={icon}/></span><div><strong>{item.title}</strong><p>{item.body}</p></div><time dateTime={item.created_at}>{timeAgo(item.created_at)}</time><button aria-label={`Open ${item.title}`} onClick={() => go(pageFromLink(item.link?.page), { id: item.link?.id, action: item.link?.action })}><Icon name="arrow"/></button></div>; })}
+        </div>
+      </section>
+      <aside className="panel attention">
+        <div className="panel-title"><div><h2>Needs your attention</h2><p>{loading ? "Loading…" : attention.length ? `${attention.length} item${attention.length === 1 ? " requires" : "s require"} action` : "Nothing needs action right now"}</p></div></div>
+        {attention.map((item, i) => <div className={`attention-item ${i === attention.length - 1 ? "last" : ""}`} key={`${item.requestId}-${item.title}`}><span className={`priority ${item.priority}`}>{item.label}</span><strong>{item.title}</strong><p>{item.detail}</p><button onClick={() => go(item.page, { requestId: item.requestId })}>{item.action}</button></div>)}
+      </aside>
+    </div>
+    {showRequest && data?.requirements && <NewRequestModal ports={data.requirements.ports} onClose={() => setShowRequest(false)} onCreated={(id) => { setShowRequest(false); go("Documents", { requestId: id }); }}/>}
+  </>;
+}
+
+const REQUEST_FILTERS = ["All statuses", "Open", "In clearance", "Completed", "Cancelled"] as const;
+
+/** Importer's import requests from the API; a row opens it in the Document Center. */
+function ImporterOrders({ go }: { go: (p: Page, focus?: Focus) => void }) {
+  const { data, error, needsBusiness, loading } = useImporterSnapshot();
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<(typeof REQUEST_FILTERS)[number]>("All statuses");
+  const [showRequest, setShowRequest] = useState(false);
+  const statusFor: Record<string, string> = { Open: "OPEN", "In clearance": "IN_CLEARANCE", Completed: "COMPLETED", Cancelled: "CANCELLED" };
+  const rows = (data?.requests ?? []).filter((r) => (filter === "All statuses" || r.status === statusFor[filter])
+    && `${r.reference} ${r.title} ${r.hs_code ?? ""} ${r.exporter_link?.exporter_company ?? r.exporter_name ?? ""} ${r.assignment?.agent_company ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()));
+  return <>
+    <PageTitle title="Import requests & orders" sub="Track every transaction from request through delivery." action={<button className="primary" onClick={() => setShowRequest(true)} disabled={!data?.requirements || needsBusiness}><Icon name="plus" size={16}/>New import request</button>}/>
+    {needsBusiness && <section className="dashboard-verification-notice" role="status"><div><strong>Import requests need an approved importer account</strong><p>Staff accounts viewing this dashboard have no import requests of their own.</p></div></section>}
+    {error && <div className="verification-alert" role="alert">{error}</div>}
+    <section className="panel orders-panel">
+      <div className="table-tools"><label className="small-search"><Icon name="search"/><span className="sr-only">Search import requests</span><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by reference, product, exporter or agent"/></label>
+        <label className="sr-only" htmlFor="request-status-filter">Status</label><select id="request-status-filter" className="table-filter" value={filter} onChange={(e) => setFilter(e.target.value as (typeof REQUEST_FILTERS)[number])}>{REQUEST_FILTERS.map((f) => <option key={f}>{f}</option>)}</select></div>
+      <div className="trade-table"><div className="tr th"><span>REFERENCE</span><span>PRODUCT / PARTNER</span><span>DOCUMENTS</span><span>STATUS</span><span>UPDATED</span><span/></div>
+        {loading && <p className="verification-empty" role="status">Loading import requests…</p>}
+        {!loading && data && rows.length === 0 && <p className="verification-empty">{data.requests.length ? "No import requests match these filters." : "No import requests yet. Create one to upload documents and find a C&F agent."}</p>}
+        {rows.map((r) => {
+          const list = data?.lists[r.id];
+          const health = documentHealth(list);
+          const state = requestState(r, list);
+          const partner = r.exporter_link?.exporter_company ?? r.exporter_name ?? "No exporter linked";
+          const docs = list ? `${health.total} file${health.total === 1 ? "" : "s"}${health.missing ? ` · ${health.missing} missing` : ""}${health.openIssues ? ` · ${health.openIssues} issue${health.openIssues === 1 ? "" : "s"}` : ""}` : `${r.document_count} file${r.document_count === 1 ? "" : "s"}`;
+          const open = () => go(r.assignment && r.status !== "OPEN" ? "Clearance" : "Documents", r.assignment && r.status !== "OPEN" ? { id: r.assignment.id } : { requestId: r.id });
+          return <div className="tr" key={r.id}><strong>{r.reference}</strong><span>{r.title}{r.hs_code ? ` (HS ${r.hs_code})` : ""} · {partner}{r.assignment ? ` · C&F: ${r.assignment.agent_company}` : ""}</span><strong>{docs}</strong><Badge tone={state.tone}>{state.label}</Badge><span>{shortDate(r.updated_at)}</span><button aria-label={`Open ${r.reference}`} title="Open" onClick={open}><Icon name="arrow"/></button></div>;
+        })}
+      </div>
+    </section>
+    {showRequest && data?.requirements && <NewRequestModal ports={data.requirements.ports} onClose={() => setShowRequest(false)} onCreated={(id) => { setShowRequest(false); go("Documents", { requestId: id }); }}/>}
   </>;
 }
 
@@ -318,19 +397,6 @@ function Documents() {
   </>;
 }
 
-function Shipments() {
-  const steps = ["Order confirmed", "Cargo prepared", "Shipment booked", "Dispatched", "In transit", "Arrived at port", "Customs clearance", "Released", "Delivered"];
-  return <>
-    <PageTitle eyebrow="SHIPMENT TRACKING" title="Chattogram-bound shipment" sub="Live operational view for order TRX-24018." action={<button className="secondary">Download shipment report</button>}/>
-    <div className="shipment-summary"><div><span>SHIPMENT ID</span><strong>SHP-24018-BD</strong></div><div><span>TRACKING NUMBER</span><strong>MSLU 8934421</strong></div><div><span>CARRIER</span><strong>Maersk Line</strong></div><div><span>ESTIMATED ARRIVAL</span><strong>24 Jul 2025</strong></div><Badge tone="blue">In transit</Badge></div>
-    <div className="shipment-grid">
-      <section className="map-card"><div className="map-top"><div><span>NINGBO</span><strong>CN NGB</strong></div><div className="route-line"><i/><span className="ship"><Icon name="ship" size={16}/></span><i/></div><div className="right"><span>CHATTOGRAM</span><strong>BD CGP</strong></div></div><div className="map-visual"><div className="continent c-one"/><div className="continent c-two"/><svg viewBox="0 0 600 220" preserveAspectRatio="none"><path d="M70 70 C190 30 300 190 510 130" fill="none" stroke="#176b87" strokeWidth="3" strokeDasharray="7 6"/><circle cx="70" cy="70" r="7" fill="#176b87"/><circle cx="510" cy="130" r="9" fill="#fff" stroke="#176b87" strokeWidth="4"/></svg><div className="vessel-label"><Icon name="ship" size={16}/><div><strong>Current vessel position</strong><span>Singapore Strait · updated 2h ago</span></div></div></div><div className="data-notice"><Icon name="alert" size={15}/><span>Carrier data · last sync 10:42 BST. Position is approximate.</span></div></section>
-      <aside className="agent-card panel"><span className="kicker">ASSIGNED C&F AGENT</span><div className="agent-profile"><div className="avatar large">EC</div><div><strong>Eastern C&F Associates</strong><p>Chattogram, Bangladesh</p></div></div><div className="agent-status"><Badge tone="green">License documents reviewed</Badge></div><div className="agent-contact"><span>Primary contact</span><strong>Mahmud Hasan</strong><p>Assignment CF-1048</p></div><button className="secondary full"><Icon name="chat" size={16}/>Message agent</button></aside>
-    </div>
-    <section className="panel timeline-panel"><div className="panel-title"><div><h2>Shipment milestones</h2><p>End-to-end movement and clearance progress</p></div><span>5 of 9 completed</span></div><div className="shipment-timeline">{steps.map((x, i) => <div className={`${i < 5 ? "done" : i === 5 ? "next" : ""}`} key={x}><span>{i < 5 ? <Icon name="check" size={13}/> : i + 1}</span><strong>{x}</strong><small>{i < 5 ? ["18 Jun", "25 Jun", "28 Jun", "2 Jul", "Now"][i] : i === 5 ? "Est. 24 Jul" : "Pending"}</small></div>)}</div></section>
-  </>;
-}
-
 function Clearance() {
   const [tasks, setTasks] = useState([true, true, true, false, false, false]);
   const labels = ["Review complete document set", "Submit Bill of Entry", "Customs assessment received", "Duty & tax payment", "Physical inspection", "Release order issued"];
@@ -341,7 +407,7 @@ function Clearance() {
   </>;
 }
 
-function Agents({ go, isImporter, requestId }: { go: (p: Page, focus?: Focus) => void; isImporter: boolean; requestId?: string }) {
+function Agents({ go, isImporter, canMessage, requestId }: { go: (p: Page, focus?: Focus) => void; isImporter: boolean; canMessage: boolean; requestId?: string }) {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState<{ q?: string; station?: string }>({});
   const [station, setStation] = useState("");
@@ -349,6 +415,11 @@ function Agents({ go, isImporter, requestId }: { go: (p: Page, focus?: Focus) =>
   const [result, setResult] = useState<{ items: Agent[]; total: number; size: number }>();
   const [error, setError] = useState("");
   const [assigning, setAssigning] = useState<Agent>();
+  const [contacting, setContacting] = useState<string>();
+  const contact = async (agent: Agent) => {
+    setContacting(agent.id);
+    try { go("Messages", { id: (await messagesApi.open({ kind: "DIRECT", user_id: agent.id })).id }); } catch (openError) { setError(errorText(openError, "The conversation could not be opened.")); setContacting(undefined); }
+  };
   const [ports, setPorts] = useState<string[]>([]);
   useEffect(() => { tradeApi.requirements().then((value) => setPorts(value.ports)).catch(() => undefined); }, []);
   useEffect(() => {
@@ -375,7 +446,7 @@ function Agents({ go, isImporter, requestId }: { go: (p: Page, focus?: Focus) =>
         return <article className="agent-market-card" key={agent.id}>
           <div className="agent-identity"><div className="company-mark">{initials}</div><div><div className="agent-name"><h3>{agent.company}</h3><Badge tone={agent.licence_valid === false ? "red" : agent.licence_valid ? "green" : "slate"}>{agent.licence_valid === false ? "Licence expired" : agent.licence_valid ? `Licence valid until ${formatDate(agent.licence_expiry_date).split(",")[0]}` : "Licence date not provided"}</Badge></div><p><Icon name="map" size={13}/>{[agent.customs_station, agent.city, agent.district].filter(Boolean).join(" · ") || "Location not provided"}</p></div></div>
           <div className="agent-metrics"><div className="rating-block"><strong><span>★</span> {agent.average_rating !== null ? agent.average_rating.toFixed(1) : "—"}</strong><span>{agent.review_count} client review{agent.review_count === 1 ? "" : "s"}</span></div><div><span>Completed on Tradexa</span><strong>{agent.completed_assignments}</strong><small>customs clearances</small></div></div>
-          <div className="agent-market-actions">{isImporter && <button className="primary" onClick={() => setAssigning(agent)}><Icon name="shield" size={15}/>Assign &amp; authorize</button>}</div>
+          <div className="agent-market-actions">{isImporter && <button className="primary" onClick={() => setAssigning(agent)}><Icon name="shield" size={15}/>Assign &amp; authorize</button>}{canMessage && <button className="secondary" disabled={contacting === agent.id} onClick={() => void contact(agent)}><Icon name="chat" size={15}/>Message</button>}</div>
         </article>;
       })}
     </div>
@@ -460,7 +531,7 @@ function Notifications({ go, onUnread }: { go: (p: Page, focus?: Focus) => void;
 }
 
 /** Exporters confirm or decline import requests that importers linked to them. */
-function BuyerRequests() {
+function BuyerRequests({ go }: { go: (p: Page, focus?: Focus) => void }) {
   const [items, setItems] = useState<ExporterRequest[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string>();
@@ -472,6 +543,10 @@ function BuyerRequests() {
     if (!confirm && !window.confirm(`Decline ${item.reference} from ${item.importer_company}?`)) return;
     setBusy(item.id);
     try { await tradeApi.answerLink(item.id, confirm); await load(); } catch (answerError) { setError(errorText(answerError)); } finally { setBusy(undefined); }
+  };
+  const message = async (item: ExporterRequest) => {
+    setBusy(item.id);
+    try { go("Messages", { id: (await messagesApi.open({ kind: "IMPORT_REQUEST", import_request_id: item.id })).id }); } catch (openError) { setError(errorText(openError, "The conversation could not be opened.")); setBusy(undefined); }
   };
   return <>
     <PageTitle eyebrow="BUYER REQUESTS" title="Import requests from buyers" sub="Importers on Tradexa name you as the exporter on their import requests. Confirm the ones you are supplying."/>
@@ -486,24 +561,10 @@ function BuyerRequests() {
             <td>{item.title}{item.hs_code ? ` · HS ${item.hs_code}` : ""}<p className="cf-muted">From {item.origin_country}</p></td>
             <td>{item.port_of_entry}</td>
             <td><Badge tone={item.link_status === "CONFIRMED" ? "green" : item.link_status === "DECLINED" ? "red" : "amber"}>{item.link_status === "CONFIRMED" ? "Confirmed" : item.link_status === "DECLINED" ? "Declined" : "Awaiting your answer"}</Badge></td>
-            <td>{item.link_status === "PENDING_CONFIRMATION" && item.status !== "CANCELLED" && <div className="verification-row-actions"><button className="primary" disabled={busy === item.id} onClick={() => void answer(item, true)}>Confirm</button><button className="text-button" disabled={busy === item.id} onClick={() => void answer(item, false)}>Decline</button></div>}</td>
+            <td>{item.link_status === "CONFIRMED" && <div className="verification-row-actions"><button className="secondary" disabled={busy === item.id} onClick={() => void message(item)}>Message importer</button><button className="text-button" onClick={() => go("Shipments", { id: item.id })}>Shipment</button></div>}{item.link_status === "PENDING_CONFIRMATION" && item.status !== "CANCELLED" && <div className="verification-row-actions"><button className="primary" disabled={busy === item.id} onClick={() => void answer(item, true)}>Confirm</button><button className="text-button" disabled={busy === item.id} onClick={() => void answer(item, false)}>Decline</button></div>}</td>
           </tr>)}</tbody>
         </table></div>}
     </section>
-  </>;
-}
-
-function Messages() {
-  const [draft,setDraft]=useState("");
-  const [sent,setSent]=useState<{text:string;time:string}[]>([]);
-  const send=()=>{const text=draft.trim();if(!text)return;setSent(v=>[...v,{text,time:"Just now"}]);setDraft("");};
-  return <>
-    <PageTitle title="Messages" sub="Trade conversations connected to your requests and orders."/>
-    <div className="messenger">
-      <aside className="conversation-list"><div className="small-search"><Icon name="search"/><input placeholder="Search conversations"/></div>{[["NT","Ningbo Textile Materials","Commercial invoice updated","10:42","2"],["EC","Eastern C&F Associates","We received the corrected file.","09:18",""],["AT","Anatolia Textile Exports","Quotation QT-1044","Yesterday",""],["MS","Maersk Support","Shipment status update","Mon",""]].map((c,i)=><button className={i===0?"active":""} key={c[1]}><div className="avatar">{c[0]}</div><div><strong>{c[1]}</strong><p>{c[2]}</p></div><span>{c[3]}{c[4]&&<em>{c[4]}</em>}</span></button>)}</aside>
-      <section className="chat-window"><div className="chat-head"><div className="avatar">NT</div><div><strong>Ningbo Textile Materials Co.</strong><span><i/> Online · Order TRX-24018</span></div><button><Icon name="more"/></button></div><div className="ai-summary"><Icon name="sparkle" size={16}/><p><strong>AI summary:</strong> The packing list discrepancy was confirmed. Ningbo has shared a corrected Commercial Invoice for review.</p><button>Hide</button></div><div className="messages"><div className="date-line"><span>Today</span></div><div className="bubble theirs"><p>We reviewed the quantity discrepancy with our shipping team. The Commercial Invoice should show 100,000 kg.</p><span>10:31</span></div><div className="bubble mine"><p>Thanks for confirming. Please upload the corrected invoice so our verification can be completed.</p><span>10:35 · Read</span></div><div className="bubble theirs attachment"><span className="file-tile red"><Icon name="file"/></span><div><strong>Commercial-Invoice-v3.pdf</strong><small>PDF · 1.8 MB</small></div><button>↓</button><time>10:42</time></div>{sent.map((m,i)=><div className="bubble mine" key={`${m.time}-${i}`}><p>{m.text}</p><span>{m.time}</span></div>)}</div><div className="suggestions"><span><Icon name="sparkle" size={14}/>Suggested replies</span><button onClick={()=>setDraft("Thank you, we’ll review this now.")}>Thank you, we’ll review this now.</button><button onClick={()=>setDraft("I’ve shared this with our C&F agent.")}>I’ve shared this with our C&F agent.</button></div><div className="message-box"><button>＋</button><input value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")send();}} placeholder="Write a message..."/><button className="send" onClick={send}>Send</button></div></section>
-      <aside className="business-panel"><div className="company-mark">NT</div><h3>Ningbo Textile Materials Co.</h3><p>Zhejiang, China</p><Badge tone="slate">Profile documents available</Badge><hr/><span className="kicker">RELATED ORDER</span><strong>TRX-24018</strong><p>Raw cotton · USD 182,400</p><button className="secondary full">View order</button><hr/><span className="kicker">SHARED FILES</span><p>8 documents · 2 quotations</p><button className="text-button">View all files <Icon name="arrow" size={13}/></button></aside>
-    </div>
   </>;
 }
 
@@ -513,7 +574,8 @@ function Compliance() {
   </>;
 }
 
-function Orders({ role }: { role: Role }) {
+function Orders({ role, go }: { role: Role; go: (p: Page, focus?: Focus) => void }) {
+  if (role === "Importer") return <ImporterOrders go={go}/>;
   return <><PageTitle title={role === "Exporter" ? "Trade orders & quotations" : role === "C&F Agent" ? "My assignments" : role === "Administrator" ? "Trade monitoring" : "Import requests & orders"} sub="Track every transaction from request through delivery." action={<button className="primary"><Icon name="plus" size={16}/>New record</button>}/><section className="panel orders-panel"><div className="table-tools"><div className="small-search"><Icon name="search"/><input placeholder="Search by order, product, business"/></div><button>All statuses⌄</button><button>Last 90 days⌄</button></div><div className="trade-table"><div className="tr th"><span>REFERENCE</span><span>PRODUCT / PARTNER</span><span>VALUE</span><span>STATUS</span><span>UPDATED</span><span/></div>{[["TRX-24018","Raw cotton · Ningbo Textile","$182,400","Action required","amber","Today"],["TRX-23988","Cotton yarn · Anatolia Textile","$94,850","In clearance","blue","Yesterday"],["IR-1039","Recycled fibre · Open request","—","Matching","purple","18 Jun"],["TRX-23974","Textile machinery · Hanwa Corp.","$243,100","In transit","blue","16 Jun"],["TRX-23891","Organic dyes · ChemSolutions","$38,600","Completed","green","8 Jun"]].map(r=><div className="tr" key={r[0]}><strong>{r[0]}</strong><span>{r[1]}</span><strong>{r[2]}</strong><Badge tone={r[4]}>{r[3]}</Badge><span>{r[5]}</span><button><Icon name="more"/></button></div>)}</div></section></>;
 }
 
@@ -954,22 +1016,22 @@ export default function App() {
     <div className="main-shell"><Header unread={unread} role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={(next) => setPage(next)}/><main>
       {page === "Overview" && role !== "Administrator" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && !isDeveloper}/>}
       {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
-      {page === "Agents" && <Agents go={setPage} isImporter={role === "Importer"} requestId={focus.requestId}/>}
+      {page === "Agents" && <Agents go={setPage} isImporter={role === "Importer"} canMessage={role === "Importer" || role === "Exporter"} requestId={focus.requestId}/>}
       {page === "Documents" && (role === "Importer"
-        ? <DocumentVerification onFindAgent={(importRequestId, hasAgent) => setPage(hasAgent ? "Clearance" : "Agents", { requestId: importRequestId })}/>
+        ? <DocumentVerification key={focus.requestId ?? "documents"} initialRequestId={focus.requestId} onFindAgent={(importRequestId, hasAgent) => setPage(hasAgent ? "Clearance" : "Agents", { requestId: importRequestId })}/>
         : role === "C&F Agent" ? <CfWorkspace key={focus.id ?? "documents"} initialStep={1} initialAssignmentId={focus.id}/>
         : <Documents/>)}
-      {page === "Shipments" && <Shipments/>}
+      {page === "Shipments" && <ShipmentTracking key={focus.id ?? "shipments"} role={role} focusId={focus.id} go={setPage}/>}
       {page === "Clearance" && (role === "C&F Agent"
         ? <CfWorkspace key={focus.id ?? "clearance"} initialAssignmentId={focus.id}/>
         : role === "Importer"
           ? <><PageTitle eyebrow="ASSIGNED C&F AGENT" title="Your C&F agent" sub="Agent details and customs clearance progress for each import request."/><ImporterClearanceProgress focusAssignmentId={focus.id} onFindAgent={() => setPage("Agents")}/></>
           : <Clearance/>)}
-      {page === "Messages" && <Messages/>}
+      {page === "Messages" && <MessagesPage role={role} focusId={focus.id} go={setPage}/>}
       {page === "Notifications" && <Notifications go={setPage} onUnread={setUnread}/>}
-      {page === "BuyerRequests" && <BuyerRequests/>}
+      {page === "BuyerRequests" && <BuyerRequests go={setPage}/>}
       {page === "Compliance" && <Compliance/>}
-      {page === "Orders" && <Orders role={role}/>}
+      {page === "Orders" && <Orders role={role} go={setPage}/>}
       {page === "Settings" && <ProfileSettings/>}
       {page === "Business Verification" && <BusinessDashboard/>}
       {page === "Renewal" && <RenewalPage/>}

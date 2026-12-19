@@ -154,6 +154,12 @@ async def _verified_agent(db: AsyncSession, agent_id: uuid.UUID) -> AgentOut:
     return _agent_out(row)
 
 
+async def agent_profile(db: AsyncSession, agent_id: uuid.UUID) -> AgentOut | None:
+    """Directory details of a currently verified agent; None if no longer listed."""
+    row = (await db.execute(_agent_query().where(User.id == agent_id))).first()
+    return _agent_out(row) if row is not None else None
+
+
 # ---- access ---------------------------------------------------------------------------------
 
 

@@ -23,6 +23,10 @@ dependencies = [
     "boto3>=1.35",
     "httpx>=0.28",
     "openpyxl>=3.1",
+    "pypdf>=5.1",
+    "pypdfium2>=4.30",
+    "pillow>=11.0",
+    "pytesseract>=0.3.13",
 ]
 
 [dependency-groups]
@@ -57,7 +61,7 @@ strict = true
 files = ["app"]
 
 [[tool.mypy.overrides]]
-module = ["slowapi.*", "google.*"]
+module = ["slowapi.*", "google.*", "pytesseract.*", "pypdfium2.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

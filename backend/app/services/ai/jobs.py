@@ -9,8 +9,11 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import partial
 from typing import Any
 
+import anyio
+import anyio.to_thread
 import structlog
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +49,7 @@ from app.services.ai import client
 from app.services.ai.client import ServiceError, ServiceName, ServiceTimeout
 from app.services.trade_constants import BOE_FIELDS
 from app.services.uploads import read_file
+from app.services.verification import engine as local_engine
 
 log = structlog.get_logger(__name__)
 
@@ -63,6 +67,8 @@ NOT_CONFIGURED = {
     "human_review": "Paid human review is not available yet.",
     "bill_of_entry": "The AI Bill of Entry service is not connected yet.",
 }
+# Jobs whose payload has engine=local run Tradexa's built-in checks instead of an HTTP call.
+LOCAL = "local"
 FAILURE_ALERT_COUNT = 5
 FAILURE_ALERT_WINDOW = timedelta(minutes=15)
 
@@ -87,7 +93,8 @@ async def enqueue(
     ip: str | None = None,
 ) -> AiJob:
     service = SERVICE_FOR_KIND[kind]
-    require_configured(service)
+    if payload.get("engine") != LOCAL:
+        require_configured(service)
     limit = await settings_service.get(db, "ai_rate_limit_per_minute")
     enforce("ai", [f"{limit}/minute"], f"user:{user.id}")
     job = AiJob(
@@ -162,8 +169,12 @@ async def run(job_id: uuid.UUID) -> None:
             return
         job.status = AiJobStatus.RUNNING
         job.started_at = now_utc()
+        is_local = job.payload.get("engine") == LOCAL
         await session.commit()
     started = time.monotonic()
+    if is_local:
+        await _run_local(job_id, started)
+        return
     http_status: int | None = None
     try:
         async with _session() as session:
@@ -349,12 +360,17 @@ async def _prepare_verification(session: AsyncSession, job: AiJob) -> Prepared:
     )
 
 
+def _verification_ids(payload: dict[str, Any]) -> list[uuid.UUID]:
+    if "targets" in payload:
+        return [uuid.UUID(t["verification_id"]) for t in payload["targets"]]
+    return [uuid.UUID(payload["verification_id"])]
+
+
 async def _verification_fail(session: AsyncSession, job: AiJob) -> None:
-    verification = await session.get(
-        DocumentVerification, uuid.UUID(job.payload["verification_id"])
-    )
-    if verification is not None and verification.status is VerificationResult.PROCESSING:
-        verification.status = VerificationResult.FAILED
+    for verification_id in _verification_ids(job.payload):
+        verification = await session.get(DocumentVerification, verification_id)
+        if verification is not None and verification.status is VerificationResult.PROCESSING:
+            verification.status = VerificationResult.FAILED
 
 
 async def _issue_context(
@@ -398,26 +414,7 @@ async def _prepare_confirm(session: AsyncSession, job: AiJob) -> Prepared:
 
     async def apply(s: AsyncSession, j: AiJob, body: Any) -> Prepared | None:
         client.parse_confirmation(body)
-        s.add(
-            DocumentCorrection(
-                verification_id=verification.id,
-                issue_id=issue["id"],
-                original_value=suggestion["originalValue"],
-                suggested_value=suggestion["suggestedValue"],
-                explanation=suggestion["explanation"],
-                ai_job_id=j.id,
-                confirmed_by=j.requested_by,
-            )
-        )
-        audit_service.record(
-            s,
-            "trade.correction_confirmed",
-            actor_id=j.requested_by,
-            target_user_id=j.requested_by,
-            entity_type="document_verification",
-            entity_id=verification.id,
-            details={"issue_id": issue["id"], "import_request": request.reference},
-        )
+        _record_correction(s, j, verification, issue, request, suggestion)
         return None
 
     return Prepared(
@@ -432,6 +429,37 @@ async def _prepare_confirm(session: AsyncSession, job: AiJob) -> Prepared:
             "importRequestId": request.reference,
         },
         apply=apply,
+    )
+
+
+def _record_correction(
+    s: AsyncSession,
+    j: AiJob,
+    verification: DocumentVerification,
+    issue: dict[str, Any],
+    request: ImportRequest,
+    suggestion: dict[str, str],
+) -> None:
+    """Append-only: the correction sits next to the AI result; the file is never touched."""
+    s.add(
+        DocumentCorrection(
+            verification_id=verification.id,
+            issue_id=issue["id"],
+            original_value=suggestion["originalValue"],
+            suggested_value=suggestion["suggestedValue"],
+            explanation=suggestion["explanation"],
+            ai_job_id=j.id,
+            confirmed_by=j.requested_by,
+        )
+    )
+    audit_service.record(
+        s,
+        "trade.correction_confirmed",
+        actor_id=j.requested_by,
+        target_user_id=j.requested_by,
+        entity_type="document_verification",
+        entity_id=verification.id,
+        details={"issue_id": issue["id"], "import_request": request.reference},
     )
 
 
@@ -643,6 +671,145 @@ ON_FAILURE: dict[AiJobKind, Callable[[AsyncSession, AiJob], Awaitable[None]]] = 
 }
 
 
+# ---- built-in (local) jobs ---------------------------------------------------------------------
+
+
+async def _run_local(job_id: uuid.UUID, started: float) -> None:
+    try:
+        async with _session() as session:
+            job = await session.get(AiJob, job_id)
+            if job is None:  # pragma: no cover - guarded in run()
+                raise RuntimeError("job is missing")
+            kind, payload = job.kind, dict(job.payload)
+        results: dict[str, local_engine.DocResult] = {}
+        if kind is AiJobKind.DOCUMENT_VERIFICATION:
+            results = await _local_verification(payload)
+        async with _session() as session:
+            job = await session.get(AiJob, job_id, with_for_update=True)
+            if job is None or job.status is not AiJobStatus.RUNNING:
+                return
+            if kind is AiJobKind.DOCUMENT_VERIFICATION:
+                await _store_local_results(session, payload, results)
+            else:
+                await LOCAL_RUNNERS[kind](session, job)
+            _finish(job, AiJobStatus.SUCCEEDED, started, None)
+            _audit_finish(session, job)
+            await session.commit()
+    except ServiceError as exc:
+        await _fail(job_id, exc, started)
+    except Exception as exc:  # never let a background task die silently
+        log.error("ai_job_crashed", job_id=str(job_id), error_type=type(exc).__name__)
+        await _fail(job_id, ServiceError("INTERNAL_ERROR", "The job failed unexpectedly."), started)
+
+
+async def _local_verification(
+    payload: dict[str, Any],
+) -> dict[str, local_engine.DocResult]:
+    """Reads every current file of the request (the context for cross-document checks),
+    then runs the engine in a worker thread, outside any database transaction."""
+    request_id = uuid.UUID(payload["import_request_id"])
+    targets = {t["version_id"] for t in payload["targets"]}
+    async with _session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(TradeDocument, TradeDocumentVersion)
+                    .join(
+                        TradeDocumentVersion,
+                        TradeDocumentVersion.id == TradeDocument.current_version_id,
+                    )
+                    .where(
+                        TradeDocument.import_request_id == request_id,
+                        TradeDocument.removed_at.is_(None),
+                    )
+                    .order_by(TradeDocument.created_at)
+                )
+            ).all()
+        )
+        missing = targets - {str(version.id) for _, version in rows}
+        if missing:  # replaced while queued: still verify the version that was asked for
+            rows += list(
+                (
+                    await session.execute(
+                        select(TradeDocument, TradeDocumentVersion)
+                        .join(TradeDocument, TradeDocument.id == TradeDocumentVersion.document_id)
+                        .where(TradeDocumentVersion.id.in_([uuid.UUID(m) for m in missing]))
+                    )
+                ).all()
+            )
+        items = []
+        for document, version in rows:
+            try:
+                data = await read_file(version.storage_key)
+            except AppError:
+                if str(version.id) in targets:
+                    raise ServiceError(
+                        "FILE_MISSING", f"The file {version.original_filename} is missing."
+                    ) from None
+                continue
+            items.append(
+                local_engine.DocInput(
+                    key=str(version.id),
+                    kind=document.document_type,
+                    filename=version.original_filename,
+                    data=data,
+                    content_type=version.content_type,
+                )
+            )
+    timeout = get_settings().LOCAL_VERIFICATION_TIMEOUT_SECONDS
+    try:
+        with anyio.fail_after(timeout):
+            return await anyio.to_thread.run_sync(
+                partial(local_engine.verify, items, targets, now_utc().date()),
+                abandon_on_cancel=True,
+            )
+    except TimeoutError:
+        raise ServiceTimeout(
+            "TIMEOUT", f"Verification didn't finish within {timeout:.0f} seconds."
+        ) from None
+
+
+async def _store_local_results(
+    session: AsyncSession, payload: dict[str, Any], results: dict[str, local_engine.DocResult]
+) -> None:
+    for target in payload["targets"]:
+        verification = await session.get(DocumentVerification, uuid.UUID(target["verification_id"]))
+        result = results.get(target["version_id"])
+        if verification is None or result is None:  # pragma: no cover - guarded above
+            raise RuntimeError("verification is missing")
+        verification.status = result.status
+        verification.issues = result.issues
+        verification.identified_document_type = result.identified_type
+        verification.extracted_fields = result.extracted
+        verification.notes = result.notes
+        verification.missing_documents = []
+        verification.engine = local_engine.ENGINE_NAME
+        verification.recorded_at = now_utc()
+
+
+async def _local_suggest(session: AsyncSession, job: AiJob) -> None:
+    _, issue, document, _ = await _issue_context(session, job)
+    suggestion = local_engine.suggestion_for(issue, TRADE_DOCUMENT_LABELS[document.document_type])
+    if suggestion is None:
+        raise ServiceError(
+            "NO_SUGGESTION",
+            "Tradexa only suggests a value that another uploaded document shows, and none does "
+            "for this issue. Upload a corrected document or request human verification.",
+        )
+    job.result = suggestion
+
+
+async def _local_confirm(session: AsyncSession, job: AiJob) -> None:
+    verification, issue, _, request = await _issue_context(session, job)
+    _record_correction(session, job, verification, issue, request, job.payload["suggestion"])
+
+
+LOCAL_RUNNERS: dict[AiJobKind, Callable[[AsyncSession, AiJob], Awaitable[None]]] = {
+    AiJobKind.CORRECTION_SUGGEST: _local_suggest,
+    AiJobKind.CORRECTION_CONFIRM: _local_confirm,
+}
+
+
 # ---- user-facing ----------------------------------------------------------------------------
 
 
@@ -662,15 +829,27 @@ async def retry(db: AsyncSession, user: User, job_id: uuid.UUID, ip: str | None)
     if newer is not None:
         raise AppError(409, "JOB_NOT_RETRYABLE", "This job has already been retried.")
     payload = dict(job.payload)
+    created: list[DocumentVerification] = []
     if job.kind is AiJobKind.DOCUMENT_VERIFICATION:
-        verification = DocumentVerification(
-            version_id=uuid.UUID(payload["version_id"]),
-            status=VerificationResult.PROCESSING,
-            requested_by=user.id,
-        )
-        db.add(verification)
+        targets = payload.get("targets") or [{"version_id": payload["version_id"]}]
+        new_targets = []
+        for target in targets:
+            verification = DocumentVerification(
+                version_id=uuid.UUID(target["version_id"]),
+                status=VerificationResult.PROCESSING,
+                engine=local_engine.ENGINE_NAME if payload.get("engine") == LOCAL else "external",
+                requested_by=user.id,
+            )
+            db.add(verification)
+            created.append(verification)
+            new_targets.append({**target, "verification_id": None})
         await db.flush()
-        payload["verification_id"] = str(verification.id)
+        for target, verification in zip(new_targets, created, strict=True):
+            target["verification_id"] = str(verification.id)
+        if "targets" in payload:
+            payload["targets"] = new_targets
+        else:
+            payload["verification_id"] = new_targets[0]["verification_id"]
     new_job = await enqueue(
         db,
         job.kind,
@@ -682,6 +861,6 @@ async def retry(db: AsyncSession, user: User, job_id: uuid.UUID, ip: str | None)
         retry_of=job.id,
         ip=ip,
     )
-    if job.kind is AiJobKind.DOCUMENT_VERIFICATION:
+    for verification in created:
         verification.ai_job_id = new_job.id
     return new_job

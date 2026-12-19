@@ -8,8 +8,11 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 from app.models.enums import (
     ClearanceDocumentType,
     ClearanceStage,
+    ConversationKind,
     PortOfEntry,
     Role,
+    ShipmentEventSource,
+    ShipmentMilestone,
     TradeDocumentType,
 )
 
@@ -67,6 +70,31 @@ PORT_LABELS: dict[PortOfEntry, str] = {
     PortOfEntry.OTHER: "Other",
 }
 
+SHIPMENT_MILESTONE_LABELS: dict[ShipmentMilestone, str] = {
+    ShipmentMilestone.BOOKED: "Shipment booked",
+    ShipmentMilestone.DEPARTED: "Departed port of loading",
+    ShipmentMilestone.IN_TRANSIT: "In transit",
+    ShipmentMilestone.ARRIVED_AT_PORT: "Arrived at port of discharge",
+    ShipmentMilestone.CUSTOMS_CLEARANCE: "Customs clearance",
+    ShipmentMilestone.RELEASED: "Released from port",
+    ShipmentMilestone.DELIVERED: "Delivery received",
+    ShipmentMilestone.OTHER: "Other update",
+}
+SHIPMENT_SOURCE_LABELS: dict[ShipmentEventSource, str] = {
+    ShipmentEventSource.IMPORTER: "Reported by the importer",
+    ShipmentEventSource.EXPORTER: "Reported by the exporter",
+    ShipmentEventSource.CNF_AGENT: "Reported by the C&F agent",
+    ShipmentEventSource.OFFICIAL: "Official tracking source",
+}
+# Exact wording required for clearance stages shown on the importer's shipment timeline.
+CLEARANCE_REPORTED_BY_AGENT = "Reported by your C&F agent"
+NO_TRACKING_SOURCE = "No official tracking source connected."
+CONVERSATION_KIND_LABELS: dict[ConversationKind, str] = {
+    ConversationKind.DIRECT: "Direct conversation",
+    ConversationKind.IMPORT_REQUEST: "Import request",
+    ConversationKind.ASSIGNMENT: "C&F assignment",
+}
+
 
 def _reverse[K](labels: dict[K, str]) -> dict[str, K]:
     return {label.lower(): code for code, label in labels.items()}
@@ -76,6 +104,7 @@ _TRADE_DOCUMENT_BY_LABEL = _reverse(TRADE_DOCUMENT_LABELS)
 _CLEARANCE_DOCUMENT_BY_LABEL = _reverse(CLEARANCE_DOCUMENT_LABELS)
 _STAGE_BY_LABEL = _reverse(CLEARANCE_STAGE_LABELS)
 _PORT_BY_LABEL = _reverse(PORT_LABELS)
+_MILESTONE_BY_LABEL = _reverse(SHIPMENT_MILESTONE_LABELS)
 
 
 def parse_label[K](value: str, labels: dict[str, K], codes: type[K]) -> K | None:
@@ -103,6 +132,10 @@ def clearance_stage(value: str) -> ClearanceStage | None:
 
 def port_of_entry(value: str) -> PortOfEntry | None:
     return parse_label(value, _PORT_BY_LABEL, PortOfEntry)
+
+
+def shipment_milestone(value: str) -> ShipmentMilestone | None:
+    return parse_label(value, _MILESTONE_BY_LABEL, ShipmentMilestone)
 
 
 def role_display(role: Role) -> RoleDisplay:
