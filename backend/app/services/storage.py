@@ -116,6 +116,7 @@ class S3Storage:
 def build_storage(settings: Settings) -> Storage:
     if settings.STORAGE_BACKEND == "s3":
         import boto3
+        from botocore.config import Config
 
         secret = settings.S3_SECRET_ACCESS_KEY
         client = boto3.client(
@@ -124,6 +125,8 @@ def build_storage(settings: Settings) -> Storage:
             aws_access_key_id=settings.S3_ACCESS_KEY_ID,
             aws_secret_access_key=secret.get_secret_value() if secret else None,
             region_name=settings.S3_REGION or None,
+            # Supabase Storage (and most non-AWS S3 APIs) only accept path-style URLs.
+            config=Config(s3={"addressing_style": "path"}) if settings.S3_ENDPOINT_URL else None,
         )
         return S3Storage(client, settings.S3_BUCKET or "")
     return LocalStorage(settings.UPLOAD_DIR)

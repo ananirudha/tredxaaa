@@ -265,15 +265,19 @@ which has no API and answered with its own 404/405 page.
 2. **SMTP.** Production mail must really send (verification codes, "Application received").
    Use any provider's SMTP credentials (Brevo, Resend, Amazon SES, ...) with a verified sender
    domain for `MAIL_FROM`.
-3. **Render.** Dashboard -> New -> Blueprint -> this repository. `render.yaml` creates the
-   `tradexa-db` Postgres 16 database and the `tradexa-api` web service (root `backend/`,
-   migrations run on every start, health check `/api/health`). Fill in the values Render asks
-   for: SMTP, S3, `MAIL_FROM`, `GOOGLE_CLIENT_ID` (optional) and `SEED_ADMIN_*`.
+3. **Database (Supabase).** Project -> Connect -> copy the *Session pooler* URI (port 5432,
+   works over IPv4) and append `?sslmode=require`. Don't use the direct `db.<ref>.supabase.co`
+   URI (IPv6 only, Render can't reach it) or the transaction pooler on 6543 (breaks asyncpg's
+   prepared statements).
+   **Render.** Dashboard -> New -> Blueprint -> this repository. `render.yaml` creates the
+   `tradexa-api` web service (root `backend/`, migrations and the admin seed run on every
+   start, health check `/api/health`). Fill in the values Render asks for: `DATABASE_URL`,
+   SMTP, S3, `MAIL_FROM`, `GOOGLE_CLIENT_ID` (optional), `GEMINI_API_KEY` and `SEED_ADMIN_*`.
    `JWT_SECRET` and `OTP_HMAC_KEY` are generated. The API refuses to start without the S3
    values (it would otherwise lose uploads on every deploy).
-4. **Seed the administrator once.** From the service's Shell tab:
-   `uv run --no-dev python -m scripts.seed`. Render's Shell needs a paid instance; on the free
-   plan run it from your machine against the database's *External* connection string:
+4. **Administrator.** Created automatically at start-up from `SEED_ADMIN_EMAIL` and
+   `SEED_ADMIN_PASSWORD` (8+ chars with upper, lower, digit and symbol). To run it by hand
+   from your machine against the Supabase URI:
    `cd backend && DATABASE_URL='postgresql://...external...' SEED_ADMIN_EMAIL=... SEED_ADMIN_PASSWORD=... uv run python -m scripts.seed`.
 5. **Vercel.** Put the Render URL into `source/vercel.json`
    (`https://<your-service>.onrender.com/api/:path*`), commit and redeploy. The Vercel project
@@ -283,7 +287,7 @@ which has no API and answered with its own 404/405 page.
 
 Free-tier caveats: the Render web service sleeps after 15 minutes without traffic, so the
 first request afterwards takes about a minute (the frontend may show a network error once;
-retry). Render's free PostgreSQL expires after 30 days. Payments use the mock provider until
+retry). Payments use the mock provider until
 SSLCommerz is added (see "Payments").
 
 Client IPs (rate limits, audit logs): Uvicorn runs with `--proxy-headers
