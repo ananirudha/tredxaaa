@@ -57,6 +57,7 @@ from app.schemas.trade import (
     TimelineEvent,
 )
 from app.services import audit_service, messaging_service, notification_service, trade_service
+from app.services.ai import client as ai_client
 from app.services.ai import jobs
 from app.services.trade_constants import BOE_FIELDS, BOE_KEYS, ISO_4217
 from app.services.uploads import read_file, store_upload
@@ -695,7 +696,14 @@ async def _finalized(db: AsyncSession, assignment_id: uuid.UUID) -> bool:
     return bool(count)
 
 
-async def _current_documents(db: AsyncSession, request_id: uuid.UUID) -> list[dict[str, str]]:
+async def _current_documents(
+    db: AsyncSession, request_id: uuid.UUID, agent: User
+) -> list[dict[str, str]]:
+    """What a Bill of Entry draft is based on: the importer's current documents, plus the
+    exporter documents shared with the agent on this order (only those, and only while the
+    share is live: the agent has no other access to the exporter's Document Center)."""
+    from app.services import sharing_service  # imported here: sharing imports trade services
+
     rows = await db.execute(
         select(TradeDocument, TradeDocumentVersion)
         .join(TradeDocumentVersion, TradeDocumentVersion.id == TradeDocument.current_version_id)
@@ -706,15 +714,41 @@ async def _current_documents(db: AsyncSession, request_id: uuid.UUID) -> list[di
         )
         .order_by(TradeDocument.created_at)
     )
-    return [
+    based_on = [
         {
             "documentId": str(d.id),
             "versionId": str(v.id),
             "type": TRADE_DOCUMENT_LABELS[d.document_type],
+            "documentType": d.document_type.value,
             "fileName": v.original_filename,
+            "party": DocumentParty.IMPORTER.value,
         }
         for d, v in rows
     ]
+    shares = await sharing_service.live_shares_to(db, agent, request_id)
+    seen: set[uuid.UUID] = set()
+    for share in sorted(shares, key=lambda item: item.shared_at, reverse=True):
+        if share.version_id is None or share.document_id is None:
+            continue  # pragma: no cover - live_shares_to returns document shares only
+        if share.document_id in seen:
+            continue
+        document = await db.get(TradeDocument, share.document_id)
+        version = await db.get(TradeDocumentVersion, share.version_id)
+        if document is None or version is None or document.party is not DocumentParty.EXPORTER:
+            continue
+        seen.add(document.id)  # the newest shared version of each document
+        based_on.append(
+            {
+                "documentId": str(document.id),
+                "versionId": str(version.id),
+                "type": TRADE_DOCUMENT_LABELS[document.document_type],
+                "documentType": document.document_type.value,
+                "fileName": version.original_filename,
+                "party": DocumentParty.EXPORTER.value,
+                "shareId": str(share.id),
+            }
+        )
+    return based_on
 
 
 async def generate_ai_draft(
@@ -724,18 +758,24 @@ async def generate_ai_draft(
     _require_accepted(assignment)
     if await _finalized(db, assignment.id):
         raise AppError(409, "DRAFT_ALREADY_FINALIZED", "The Bill of Entry is already finalized.")
-    based_on = await _current_documents(db, assignment.import_request_id)
+    based_on = await _current_documents(db, assignment.import_request_id, agent)
     if not based_on:
         raise AppError(
-            409, "NO_DOCUMENTS", "The importer has not uploaded any documents for this request yet."
+            409,
+            "NO_DOCUMENTS",
+            "No documents are available for this request yet: the importer hasn't uploaded any "
+            "and the exporter hasn't shared any with you.",
         )
+    payload: dict[str, Any] = {"assignment_id": str(assignment.id), "based_on": based_on}
+    if ai_client.endpoint("bill_of_entry") is None:
+        payload["engine"] = jobs.LOCAL  # Tradexa's built-in drafter (boe_builder)
     return await jobs.enqueue(
         db,
         AiJobKind.BILL_OF_ENTRY_DRAFT,
         agent,
         entity_type="assignment",
         entity_id=assignment.id,
-        payload={"assignment_id": str(assignment.id), "based_on": based_on},
+        payload=payload,
         ip=ip,
     )
 
@@ -805,7 +845,7 @@ async def save_draft(
         else (previous.general_comment if previous else None),
         based_on=previous.based_on
         if previous
-        else await _current_documents(db, assignment.import_request_id),
+        else await _current_documents(db, assignment.import_request_id, agent),
         external_draft_id=previous.external_draft_id if previous else None,
         created_by=agent.id,
     )

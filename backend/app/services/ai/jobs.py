@@ -29,6 +29,7 @@ from app.models import (
     AiJobStatus,
     AuditOutcome,
     BillOfEntryDraft,
+    BusinessApplication,
     CnfAssignment,
     DocumentCorrection,
     DocumentVerification,
@@ -38,6 +39,7 @@ from app.models import (
     ImportRequest,
     Payment,
     PaymentStatus,
+    Shipment,
     TradeDocument,
     TradeDocumentType,
     TradeDocumentVersion,
@@ -47,7 +49,7 @@ from app.models import (
     VerificationRunStatus,
 )
 from app.models.enums import IMPORTER_DOCUMENT_TYPES, DocumentParty
-from app.schemas.common import TRADE_DOCUMENT_LABELS
+from app.schemas.common import PORT_LABELS, TRADE_DOCUMENT_LABELS
 from app.services import activity_service, audit_service, notification_service, settings_service
 from app.services.ai import client
 from app.services.ai.client import ServiceError, ServiceName, ServiceTimeout
@@ -609,66 +611,11 @@ async def _prepare_bill_of_entry(session: AsyncSession, job: AiJob) -> Prepared:
         )
     assignment_id = assignment.id
 
+    reference = request.reference
+
     async def apply(s: AsyncSession, j: AiJob, body: Any) -> Prepared | None:
         parsed = client.parse_bill_of_entry(body, BOE_FIELDS)
-        locked = await s.get(CnfAssignment, assignment_id, with_for_update=True)
-        if locked is None:  # pragma: no cover - guarded above
-            raise RuntimeError("locked is missing")
-        finalized = await s.scalar(
-            select(func.count()).where(
-                BillOfEntryDraft.assignment_id == assignment_id,
-                BillOfEntryDraft.kind == DraftKind.FINALIZED,
-            )
-        )
-        if finalized:
-            raise ServiceError(
-                "DRAFT_ALREADY_FINALIZED", "The Bill of Entry was finalized meanwhile."
-            )
-        version = (
-            await s.scalar(
-                select(func.max(BillOfEntryDraft.version)).where(
-                    BillOfEntryDraft.assignment_id == assignment_id
-                )
-            )
-            or 0
-        ) + 1
-        draft = BillOfEntryDraft(
-            assignment_id=assignment_id,
-            version=version,
-            kind=DraftKind.AI_DRAFT,
-            fields=parsed["fields"],
-            missing_information=parsed["missingInformation"],
-            inconsistencies=parsed["inconsistencies"],
-            based_on=based_on,
-            ai_job_id=j.id,
-            external_draft_id=parsed["draftId"],
-            created_by=j.requested_by,
-        )
-        s.add(draft)
-        await s.flush()
-        audit_service.record(
-            s,
-            "trade.bill_of_entry_created",
-            actor_id=j.requested_by,
-            entity_type="assignment",
-            entity_id=assignment_id,
-            details={"version": version, "kind": "AI_DRAFT"},
-        )
-        if j.requested_by is not None:
-            missing = len(parsed["missingInformation"] or [])
-            await notification_service.notify(
-                s,
-                [j.requested_by],
-                "boe_draft_ready",
-                f"Bill of Entry draft v{version} is ready for {request.reference}",
-                f"{missing} field(s) still pending. Review and edit it before any submission."
-                if missing
-                else "Review and edit it before any submission.",
-                link={"page": "Clearance", "id": str(assignment_id)},
-                entity_type="assignment",
-                entity_id=assignment_id,
-                event_key=f"boe-draft-{version}",
-            )
+        await _store_bill_of_entry(s, j, assignment_id, reference, based_on, parsed)
         return None
 
     return Prepared(
@@ -681,6 +628,73 @@ async def _prepare_bill_of_entry(session: AsyncSession, job: AiJob) -> Prepared:
         files=files,
         apply=apply,
     )
+
+
+async def _store_bill_of_entry(
+    s: AsyncSession,
+    j: AiJob,
+    assignment_id: uuid.UUID,
+    reference: str,
+    based_on: list[dict[str, Any]],
+    parsed: dict[str, Any],
+) -> None:
+    """Store a parsed draft (external service or built-in) as the next AI_DRAFT version."""
+    locked = await s.get(CnfAssignment, assignment_id, with_for_update=True)
+    if locked is None:  # pragma: no cover - guarded above
+        raise RuntimeError("locked is missing")
+    finalized = await s.scalar(
+        select(func.count()).where(
+            BillOfEntryDraft.assignment_id == assignment_id,
+            BillOfEntryDraft.kind == DraftKind.FINALIZED,
+        )
+    )
+    if finalized:
+        raise ServiceError("DRAFT_ALREADY_FINALIZED", "The Bill of Entry was finalized meanwhile.")
+    version = (
+        await s.scalar(
+            select(func.max(BillOfEntryDraft.version)).where(
+                BillOfEntryDraft.assignment_id == assignment_id
+            )
+        )
+        or 0
+    ) + 1
+    draft = BillOfEntryDraft(
+        assignment_id=assignment_id,
+        version=version,
+        kind=DraftKind.AI_DRAFT,
+        fields=parsed["fields"],
+        missing_information=parsed["missingInformation"],
+        inconsistencies=parsed["inconsistencies"],
+        based_on=based_on,
+        ai_job_id=j.id,
+        external_draft_id=parsed["draftId"],
+        created_by=j.requested_by,
+    )
+    s.add(draft)
+    await s.flush()
+    audit_service.record(
+        s,
+        "trade.bill_of_entry_created",
+        actor_id=j.requested_by,
+        entity_type="assignment",
+        entity_id=assignment_id,
+        details={"version": version, "kind": "AI_DRAFT"},
+    )
+    if j.requested_by is not None:
+        missing = len(parsed["missingInformation"] or [])
+        await notification_service.notify(
+            s,
+            [j.requested_by],
+            "boe_draft_ready",
+            f"Bill of Entry draft v{version} is ready for {reference}",
+            f"{missing} field(s) still pending. Review and edit it before any submission."
+            if missing
+            else "Review and edit it before any submission.",
+            link={"page": "Clearance", "id": str(assignment_id)},
+            entity_type="assignment",
+            entity_id=assignment_id,
+            event_key=f"boe-draft-{version}",
+        )
 
 
 PREPARE: dict[AiJobKind, Callable[[AsyncSession, AiJob], Awaitable[Prepared]]] = {
@@ -709,12 +723,17 @@ async def _run_local(job_id: uuid.UUID, started: float) -> None:
         results: dict[str, local_engine.DocResult] = {}
         if kind is AiJobKind.DOCUMENT_VERIFICATION:
             results = await _local_verification(payload)
+        elif kind is AiJobKind.BILL_OF_ENTRY_DRAFT:
+            ids = [item["versionId"] for item in payload["based_on"]]
+            results = await _run_engine(await _context_inputs(ids), set(ids))
         async with _session() as session:
             job = await session.get(AiJob, job_id, with_for_update=True)
             if job is None or job.status is not AiJobStatus.RUNNING:
                 return
             if kind is AiJobKind.DOCUMENT_VERIFICATION:
                 await _store_local_results(session, payload, results)
+            elif kind is AiJobKind.BILL_OF_ENTRY_DRAFT:
+                await _local_bill_of_entry(session, job, results)
             else:
                 await LOCAL_RUNNERS[kind](session, job)
             _finish(job, AiJobStatus.SUCCEEDED, started, None)
@@ -955,6 +974,108 @@ async def _local_suggest(session: AsyncSession, job: AiJob) -> None:
 async def _local_confirm(session: AsyncSession, job: AiJob) -> None:
     verification, issue, _, request = await _issue_context(session, job)
     _record_correction(session, job, verification, issue, request, job.payload["suggestion"])
+
+
+async def _local_bill_of_entry(
+    session: AsyncSession, job: AiJob, results: dict[str, local_engine.DocResult]
+) -> None:
+    """Built-in drafter: fields from the documents' extracted values (importer documents and
+    exporter documents shared with the agent), falling back to the order on record."""
+    from app.services import boe_builder, sharing_service  # imported here: no import cycle
+
+    assignment = await session.get(CnfAssignment, uuid.UUID(job.payload["assignment_id"]))
+    if assignment is None:  # pragma: no cover - guarded when queued
+        raise RuntimeError("assignment is missing")
+    request = await session.get(ImportRequest, assignment.import_request_id)
+    if request is None:  # pragma: no cover - guarded when queued
+        raise RuntimeError("request is missing")
+    based_on: list[dict[str, Any]] = job.payload["based_on"]
+    docs = []
+    for item in based_on:
+        kind = TradeDocumentType(item["documentType"]) if item.get("documentType") else None
+        if kind is None:  # pragma: no cover - drafts queued before documentType was recorded
+            continue
+        party = " (exporter)" if item.get("party") == DocumentParty.EXPORTER.value else ""
+        docs.append(
+            boe_builder.SourceDoc(item["versionId"], engine_kind(kind), item["type"] + party)
+        )
+    fallbacks = await _boe_fallbacks(session, request, sharing_service)
+    body = boe_builder.build(docs, results, fallbacks)
+    parsed = client.parse_bill_of_entry(body, BOE_FIELDS)
+    await _store_bill_of_entry(session, job, assignment.id, request.reference, based_on, parsed)
+
+
+async def _boe_fallbacks(
+    session: AsyncSession, request: ImportRequest, sharing_service: Any
+) -> dict[str, Any]:
+    """Values on record (order, shipment, business profiles), each named as its source."""
+    from app.services.boe_builder import Fallback
+
+    order, profile, shipment_src = "Order record", "Business profile on Tradexa", "Shipment details"
+    out: dict[str, Fallback] = {}
+
+    def put(key: str, value: str | None, source: str) -> None:
+        if value and value.strip():
+            out[key] = Fallback(value.strip(), source)
+
+    importer_app = await session.scalar(
+        select(BusinessApplication).where(BusinessApplication.user_id == request.importer_id)
+    )
+    importer = await session.get(User, request.importer_id)
+    put(
+        "importerName",
+        (importer_app.company_name if importer_app else None)
+        or (importer.company_name if importer else None),
+        profile,
+    )
+    if importer_app:
+        put("importerBin", importer_app.bin_vat_number, profile)
+        put(
+            "importerAddress",
+            ", ".join(
+                p for p in (importer_app.address, importer_app.city, importer_app.country) if p
+            ),
+            profile,
+        )
+    parties = await sharing_service.order_parties(session, request)
+    if parties.exporter_id:
+        exporter_app = await session.scalar(
+            select(BusinessApplication).where(BusinessApplication.user_id == parties.exporter_id)
+        )
+        exporter = await session.get(User, parties.exporter_id)
+        put(
+            "exporterName",
+            (exporter_app.company_name if exporter_app else None)
+            or (exporter.company_name if exporter else None),
+            profile,
+        )
+        if exporter_app:
+            put(
+                "exporterAddress",
+                ", ".join(
+                    p for p in (exporter_app.address, exporter_app.city, exporter_app.country) if p
+                ),
+                profile,
+            )
+            put("countryOfExport", exporter_app.country, profile)
+    put("customsOffice", PORT_LABELS.get(request.port_of_entry), order)
+    put("countryOfOrigin", request.origin_country, order)
+    put("hsCode", request.hs_code, order)
+    put("goodsDescription", request.title, order)
+    if request.quantity is not None:
+        put("quantity", f"{request.quantity} {request.unit or ''}".strip(), order)
+    shipment = await session.scalar(
+        select(Shipment).where(Shipment.import_request_id == request.id)
+    )
+    if shipment:
+        put("billOfLadingNumber", shipment.bill_of_lading_number, shipment_src)
+        put("portOfLoading", shipment.port_of_loading, shipment_src)
+        put(
+            "vesselVoyage",
+            " / ".join(p for p in (shipment.vessel_name, shipment.voyage_number) if p),
+            shipment_src,
+        )
+    return out
 
 
 LOCAL_RUNNERS: dict[AiJobKind, Callable[[AsyncSession, AiJob], Awaitable[None]]] = {

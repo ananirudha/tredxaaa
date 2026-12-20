@@ -7,9 +7,9 @@ can. The default NoopTrackingProvider fetches nothing and never invents tracking
 
 from dataclasses import dataclass
 from datetime import datetime
-from functools import lru_cache
 from typing import Protocol
 
+from app.config import get_settings
 from app.models import Shipment, ShipmentMilestone
 
 
@@ -45,6 +45,23 @@ class NoopTrackingProvider:
         return []
 
 
-@lru_cache
+class PushTrackingProvider:
+    """An authorized integrator pushes signed official updates (official_updates_service);
+    there is nothing to fetch."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    @property
+    def connected(self) -> bool:
+        return True
+
+    async def fetch(self, shipment: Shipment) -> list[TrackingUpdate]:
+        return []
+
+
 def get_tracking_provider() -> TrackingProvider:
+    settings = get_settings()
+    if settings.OFFICIAL_UPDATES_SECRET is not None:
+        return PushTrackingProvider(settings.OFFICIAL_UPDATES_SOURCE_NAME)
     return NoopTrackingProvider()

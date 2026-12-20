@@ -59,7 +59,8 @@ async def requirements(db: DbSession) -> RequirementsOut:
         verification_engine=engine,
         ocr_available=engine == "local" and ocr_available(),
         human_review_available=ai_client.endpoint("human_review") is not None,
-        bill_of_entry_available=ai_client.endpoint("bill_of_entry") is not None,
+        # Without an external service, Tradexa's built-in drafter prepares the draft.
+        bill_of_entry_available=True,
         human_review_fee=fee,
         currency=currency,
     )
