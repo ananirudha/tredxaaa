@@ -9,6 +9,7 @@ from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.enums import (
     IMPORTER_DOCUMENT_TYPES,
+    OPEN_HUMAN_CHECK_STATUSES,
     OPEN_SUBMISSION_STATUSES,
     AccountStatus,
     AiJobKind,
@@ -29,6 +30,9 @@ from app.models.enums import (
     DocumentReviewStatus,
     DraftKind,
     ExporterLinkStatus,
+    HumanCheckAssignmentStatus,
+    HumanCheckReturnDecision,
+    HumanCheckStatus,
     HumanReviewStatus,
     ImportRequestStatus,
     MessageKind,
@@ -53,6 +57,13 @@ from app.models.enums import (
 )
 from app.models.exporter import ExporterProduct, TradeRequest, TradeRequestItem
 from app.models.feedback import CnfReview, Complaint, ComplaintEvent
+from app.models.human_check import (
+    HumanCheckAssignment,
+    HumanCheckEvent,
+    HumanCheckRequest,
+    HumanCheckReturn,
+    HumanCheckSubmission,
+)
 from app.models.messaging import (
     Conversation,
     ConversationParticipant,
@@ -84,6 +95,7 @@ from app.models.user import User
 
 __all__ = [
     "IMPORTER_DOCUMENT_TYPES",
+    "OPEN_HUMAN_CHECK_STATUSES",
     "OPEN_SUBMISSION_STATUSES",
     "AccountStatus",
     "AiJob",
@@ -128,6 +140,14 @@ __all__ = [
     "EmailOtp",
     "ExporterLinkStatus",
     "ExporterProduct",
+    "HumanCheckAssignment",
+    "HumanCheckAssignmentStatus",
+    "HumanCheckEvent",
+    "HumanCheckRequest",
+    "HumanCheckReturn",
+    "HumanCheckReturnDecision",
+    "HumanCheckStatus",
+    "HumanCheckSubmission",
     "HumanReviewRequest",
     "HumanReviewStatus",
     "ImportRequest",

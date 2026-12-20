@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     REGISTRATION_FEE_CURRENCY: str = "BDT"
     # Paid human review of a shipment document (default; editable in Application Admin).
     HUMAN_REVIEW_FEE_MINOR: int = 20_000  # poisha: 200 BDT
+    # Administrator-managed human document checking: fixed per file, never taken from a client.
+    HUMAN_CHECK_FEE_MINOR: int = 125_000  # poisha: 1,250 BDT
+    HUMAN_CHECK_CURRENCY: str = "BDT"
+    HUMAN_CHECK_MAX_FILES: int = 20
 
     # External AI services, called only by the server. Keys never reach the browser.
     DOCUMENT_VERIFICATION_URL: str | None = None

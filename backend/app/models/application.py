@@ -146,6 +146,22 @@ class ApplicationDocument(Base):
     application: Mapped[BusinessApplication] = relationship(back_populates="documents")
 
 
+PAYMENT_ONE_TARGET = (
+    "(purpose = 'REGISTRATION' AND application_id IS NOT NULL"
+    " AND human_review_request_id IS NULL AND submission_id IS NULL"
+    " AND human_check_submission_id IS NULL)"
+    " OR (purpose = 'HUMAN_REVIEW' AND human_review_request_id IS NOT NULL"
+    " AND application_id IS NULL AND submission_id IS NULL"
+    " AND human_check_submission_id IS NULL)"
+    " OR (purpose = 'RENEWAL' AND submission_id IS NOT NULL"
+    " AND application_id IS NULL AND human_review_request_id IS NULL"
+    " AND human_check_submission_id IS NULL)"
+    " OR (purpose = 'HUMAN_CHECK' AND human_check_submission_id IS NOT NULL"
+    " AND application_id IS NULL AND human_review_request_id IS NULL"
+    " AND submission_id IS NULL)"
+)
+
+
 class Payment(TimestampMixin, Base):
     __tablename__ = "payments"
     __table_args__ = (
@@ -172,13 +188,14 @@ class Payment(TimestampMixin, Base):
             unique=True,
             postgresql_where=text("status = 'SUCCEEDED'"),
         ),
+        Index(
+            "uq_payments_one_succeeded_per_human_check",
+            "human_check_submission_id",
+            unique=True,
+            postgresql_where=text("status = 'SUCCEEDED'"),
+        ),
         CheckConstraint(
-            "(purpose = 'REGISTRATION' AND application_id IS NOT NULL"
-            " AND human_review_request_id IS NULL AND submission_id IS NULL)"
-            " OR (purpose = 'HUMAN_REVIEW' AND human_review_request_id IS NOT NULL"
-            " AND application_id IS NULL AND submission_id IS NULL)"
-            " OR (purpose = 'RENEWAL' AND submission_id IS NOT NULL"
-            " AND application_id IS NULL AND human_review_request_id IS NULL)",
+            PAYMENT_ONE_TARGET,
             name="one_target",
         ),
     )
@@ -198,6 +215,9 @@ class Payment(TimestampMixin, Base):
     )
     submission_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("business_document_submissions.id", ondelete="RESTRICT"), index=True
+    )
+    human_check_submission_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("human_check_submissions.id", ondelete="RESTRICT"), index=True
     )
     payer_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True

@@ -20,7 +20,8 @@ from app.schemas.cnf import (
     ReviewOut,
     ReviewWorkspaceOut,
 )
-from app.services import cnf_service
+from app.schemas.trade import JobOut
+from app.services import cnf_service, trade_service
 
 router = APIRouter(prefix="/cnf", tags=["C&F workspace"])
 
@@ -90,3 +91,16 @@ async def clients(
 @router.get("/clients/{importer_id}", response_model=ClientDetailOut)
 async def client(importer_id: uuid.UUID, user: VerifiedBusiness, db: DbSession) -> ClientDetailOut:
     return await cnf_service.client(db, user, importer_id)
+
+
+@router.post(
+    "/documents/{document_id}/ai-check", response_model=JobOut, status_code=status.HTTP_202_ACCEPTED
+)
+async def ai_check(
+    document_id: uuid.UUID, user: VerifiedBusiness, db: DbSession, client: Client
+) -> JobOut:
+    """AI Check of an importer document in the agent's accepted case."""
+    enforce("cnf_ai_check", ["10/minute"], f"user:{user.id}")
+    return JobOut.from_job(
+        await trade_service.agent_verify_document(db, user, document_id, client.ip)
+    )

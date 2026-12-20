@@ -1032,6 +1032,43 @@ async def verify_document(
     return await _queue_verification(db, user, document, ip)
 
 
+async def agent_verify_document(
+    db: AsyncSession, user: User, document_id: uuid.UUID, ip: str | None
+) -> AiJob:
+    """AI Check by the C&F agent of an accepted case, on one of the importer's documents.
+    Same engine and records as the importer's own verification; the result is shared."""
+    if user.role is not Role.CNF_AGENT:
+        raise _not_found("Document")
+    document, request = await readable_document(db, user, document_id)
+    if document.party is not DocumentParty.IMPORTER or document.removed_at is not None:
+        raise _not_found("Document")
+    accepted = await db.scalar(
+        select(CnfAssignment.id).where(
+            CnfAssignment.import_request_id == request.id,
+            CnfAssignment.agent_id == user.id,
+            CnfAssignment.status == AssignmentStatus.ACCEPTED,
+        )
+    )
+    if accepted is None:
+        raise AppError(
+            409, "ASSIGNMENT_NOT_ACTIVE", "AI Check is available while your assignment is accepted."
+        )
+    # Serialise repeated clicks (the importer's own runs lock the same row).
+    await db.execute(
+        select(ImportRequest.id).where(ImportRequest.id == request.id).with_for_update()
+    )
+    if await _running_verification(db, request):
+        raise AppError(409, "VERIFICATION_RUNNING", "Verification is already running.")
+    engine = verification_engine()
+    if engine == "local":
+        if document.current_version_id is None:
+            raise AppError(409, "NO_FILE", "Upload a file first.")
+        return await _queue_local_run(db, user, request, [document], ip)
+    if engine is None:
+        raise _no_engine()
+    return await _queue_verification(db, user, document, ip)
+
+
 async def document_validation(db: AsyncSession, request: ImportRequest) -> DocumentValidationOut:
     """Only stored files count: an upload that failed or is still running never reaches here."""
     required = await settings_service.required_trade_documents(db)

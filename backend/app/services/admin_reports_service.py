@@ -427,6 +427,14 @@ async def _trade(db: AsyncSession, lo: datetime, hi: datetime) -> ReportOut:
     )
 
 
+PAYMENT_PURPOSE_LABELS = {
+    PaymentPurpose.REGISTRATION: "Registration fee",
+    PaymentPurpose.HUMAN_REVIEW: "Human review fee",
+    PaymentPurpose.RENEWAL: "Renewal fee",
+    PaymentPurpose.HUMAN_CHECK: "Human document checking fee",
+}
+
+
 async def _revenue(db: AsyncSession, lo: datetime, hi: datetime) -> ReportOut:
     day = func.date_trunc("day", Payment.created_at)
     rows = await db.execute(
@@ -452,9 +460,7 @@ async def _revenue(db: AsyncSession, lo: datetime, hi: datetime) -> ReportOut:
         daily.append(
             {
                 "date": d.date().isoformat(),
-                "purpose": "Registration fee"
-                if purpose is PaymentPurpose.REGISTRATION
-                else "Human review fee",
+                "purpose": PAYMENT_PURPOSE_LABELS.get(purpose, purpose.value),
                 "test": "Yes" if is_test else "No",
                 "count": n,
                 "amount": _taka(amount),

@@ -2,7 +2,7 @@
 // Document Review. Case actions (accept, Bill of Entry, clearance stages) stay in tradeApi.
 
 import { apiFetch } from "../api";
-import type { Verification } from "../tradeApi";
+import type { Job, Verification } from "../tradeApi";
 
 function query(params: Record<string, string | number | undefined | null>): string {
   const search = new URLSearchParams();
@@ -61,6 +61,8 @@ export const REVIEW_LABELS: Record<ReviewStatus, string> = { REVIEWED: "Reviewed
 export const REVIEW_TONES: Record<ReviewStatus, string> = { REVIEWED: "green", CORRECTION_REQUIRED: "red", PENDING_INFORMATION: "amber" };
 
 export const cnfApi = {
+  /** AI Check of one importer document in an accepted case (same engine as the importer's). */
+  aiCheck: (documentId: string) => apiFetch<Job>(`/api/cnf/documents/${documentId}/ai-check`, { method: "POST" }),
   overview: () => apiFetch<CnfOverview>("/api/cnf/overview"),
   cases: (params: { q?: string; status?: string; importer_id?: string; date_from?: string; date_to?: string; page?: number; size?: number }) =>
     apiFetch<CasePage>(`/api/cnf/cases${query(params)}`),

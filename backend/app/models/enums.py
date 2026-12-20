@@ -85,6 +85,7 @@ class PaymentPurpose(enum.StrEnum):
     REGISTRATION = "REGISTRATION"
     HUMAN_REVIEW = "HUMAN_REVIEW"
     RENEWAL = "RENEWAL"
+    HUMAN_CHECK = "HUMAN_CHECK"
 
 
 class AiJobKind(enum.StrEnum):
@@ -213,6 +214,36 @@ class HumanReviewStatus(enum.StrEnum):
     IN_REVIEW = "IN_REVIEW"
     COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"
+
+
+class HumanCheckStatus(enum.StrEnum):
+    """Administrator-managed manual document checking by a C&F professional."""
+
+    SUBMITTED = "SUBMITTED"  # created; payment not confirmed yet
+    AWAITING_ASSIGNMENT = "AWAITING_ASSIGNMENT"
+    ASSIGNED = "ASSIGNED"
+    UNDER_REVIEW = "UNDER_REVIEW"
+    SUBMITTED_TO_ADMIN = "SUBMITTED_TO_ADMIN"
+    REVISION_REQUIRED = "REVISION_REQUIRED"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"  # payment failed
+
+
+OPEN_HUMAN_CHECK_STATUSES = frozenset(
+    set(HumanCheckStatus) - {HumanCheckStatus.COMPLETED, HumanCheckStatus.CANCELLED}
+)
+
+
+class HumanCheckAssignmentStatus(enum.StrEnum):
+    ACTIVE = "ACTIVE"  # the agent is working on it (or waiting for the admin's decision)
+    COMPLETED = "COMPLETED"  # the administrator accepted the corrected file
+    CANCELLED = "CANCELLED"  # the administrator withdrew it
+
+
+class HumanCheckReturnDecision(enum.StrEnum):
+    PENDING = "PENDING"
+    ACCEPTED = "ACCEPTED"
+    REVISION_REQUESTED = "REVISION_REQUESTED"
 
 
 class AssignmentStatus(enum.StrEnum):

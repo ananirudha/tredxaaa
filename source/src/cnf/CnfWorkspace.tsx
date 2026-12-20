@@ -8,7 +8,7 @@ import { CfWorkspace } from "../CfWorkspace";
 import { ShareDocuments } from "../exporter/ShareDocuments";
 import { sharingApi } from "../exporter/exporterApi";
 import { timeAgo } from "../importerData";
-import { notificationsApi, VERIFICATION_LABELS, downloadBlob, errorText, formatDate, formatSize, startPolling, tradeApi, type Notification } from "../tradeApi";
+import { notificationsApi, VERIFICATION_LABELS, downloadBlob, errorText, formatDate, formatSize, startPolling, tradeApi, waitForJob, type Notification } from "../tradeApi";
 import {
   CASE_STATUS_OPTIONS, CASE_TONES, REVIEW_LABELS, REVIEW_TONES, cnfApi,
   type CaseOut, type CasePage, type Client, type ClientDetail, type CnfOverview, type ReviewDocument, type ReviewStatus, type ReviewVersion, type ReviewWorkspace,
@@ -216,7 +216,18 @@ function ReviewPanel({ assignmentId, doc, others, canReview, onSaved }: { assign
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState<{ file: Blob; name: string }>();
+  const [checking, setChecking] = useState(false);
   const verification = doc.verification;
+  const aiCheck = async () => {
+    setChecking(true); setError(""); setNotice("");
+    try {
+      const job = await waitForJob((await cnfApi.aiCheck(doc.document_id)).id);
+      if (job.status !== "SUCCEEDED") throw new Error(job.error_message || "AI Check didn't finish. Try again.");
+      setNotice("AI Check finished. The result below is updated; the importer sees the same result.");
+      await onSaved();
+    } catch (checkError) { setError(errorText(checkError, "AI Check could not be started.")); }
+    finally { setChecking(false); }
+  };
   const fields = Object.entries(verification?.extracted_fields ?? {});
 
   const fetchFile = async (version: ReviewVersion): Promise<Blob | undefined> => {
@@ -254,6 +265,7 @@ function ReviewPanel({ assignmentId, doc, others, canReview, onSaved }: { assign
       <div className="verification-row-actions">
         <button className="secondary" onClick={() => void fetchFile(doc.current_version).then((file) => file && setPreview({ file, name: doc.current_version.filename }))}>Preview</button>
         <button className="secondary" onClick={() => void fetchFile(doc.current_version).then((file) => file && downloadBlob(file, doc.current_version.filename))}>Download</button>
+        {doc.origin === "IMPORTER" && canReview && <button className="primary" disabled={checking || verification?.status === "PROCESSING"} onClick={() => void aiCheck()}>{checking ? "Checking…" : "AI Check"}</button>}
       </div></div>
     {error && <div className="verification-alert" role="alert">{error}</div>}
     {notice && <div className="verification-notice" role="status">{notice}</div>}
