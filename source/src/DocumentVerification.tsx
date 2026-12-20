@@ -7,6 +7,7 @@ import {
   type DocumentList, type Exporter, type ImportRequest, type ImportRequestInput, type Issue, type IssueKind, type Requirements,
   type TradeDocument, type Verification,
 } from "./tradeApi";
+import { CheckMethodChoice, HumanCheckRequestForm, HumanCheckRequestList, useHumanCheckConfig, useMyHumanChecks, type CheckMethod, type CheckableDocument } from "./humanCheck/HumanCheckRequester";
 
 const ACCEPT = ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png";
 const PAYMENT_METHODS: PaymentMethod[] = ["bKash", "Nagad", "Debit/Credit card"];
@@ -152,6 +153,9 @@ export function DocumentVerification({ onFindAgent, initialRequestId }: { onFind
   const [preview, setPreview] = useState<{ file: Blob; name: string }>();
   const [legacy, setLegacy] = useState(false);
   const pickerRef = useRef<HTMLInputElement>(null);
+  const [checkMethod, setCheckMethod] = useState<CheckMethod>("AI");
+  const humanCheckConfig = useHumanCheckConfig();
+  const humanChecks = useMyHumanChecks(selectedId || undefined);
 
   useEffect(() => { listRef.current = list; }, [list]);
   useEffect(() => { void hasLegacyBrowserData().then(setLegacy); }, []);
@@ -231,6 +235,10 @@ export function DocumentVerification({ onFindAgent, initialRequestId }: { onFind
     return undefined;
   })();
   const openIssues = issues.length - resolvedIssues;
+  const checkable = documents.flatMap((document): CheckableDocument[] => {
+    const current = document.versions.find((version) => version.id === document.current_version_id);
+    return current ? [{ id: document.id, versionId: current.id, label: document.document_type, filename: current.filename, size: current.size, version: current.version }] : [];
+  });
 
   const patchCard = (id: string, change: Partial<UploadCard>) => setCards((current) => current.map((card) => card.id === id ? { ...card, ...change } : card));
 
@@ -459,7 +467,10 @@ export function DocumentVerification({ onFindAgent, initialRequestId }: { onFind
         </div>
       </section>}
 
-      {!closed && <section className="panel verification-start" aria-live="polite" aria-labelledby="start-title">
+      {!closed && <CheckMethodChoice value={checkMethod} onChange={setCheckMethod} fee={humanCheckConfig.config?.fee_per_file} currency={humanCheckConfig.config?.currency}/>}
+      {!closed && checkMethod === "HUMAN" && <HumanCheckRequestForm documents={checkable} requests={humanChecks.requests} config={humanCheckConfig.config} onSubmitted={() => void humanChecks.reload()}
+        intro={humanCheckConfig.error || "Select the uploaded files a C&F professional should check and correct."}/>}
+      {!closed && checkMethod === "AI" && <section className="panel verification-start" aria-live="polite" aria-labelledby="start-title">
         <div>
           <h2 id="start-title">{missingTypes.length === 0 ? "All required documents are uploaded" : "Required documents are missing"}</h2>
           {missingTypes.length > 0
@@ -511,6 +522,7 @@ export function DocumentVerification({ onFindAgent, initialRequestId }: { onFind
             </tbody>
           </table></div>}
       </section>
+      <HumanCheckRequestList requests={humanChecks.requests} error={humanChecks.error}/>
       {agentAccessBlocker
         ? <section className="verification-next-step locked" aria-live="polite">
           <div><span className="eyebrow">NEXT STEP</span><h2><LockIcon/>Complete document verification to access C&amp;F Agents.</h2><p>{agentAccessBlocker}</p></div>

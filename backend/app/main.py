@@ -28,6 +28,7 @@ from app.routers import (
     cnf,
     exporter,
     health,
+    human_checks,
     messages,
     notifications,
     renewals,
@@ -102,6 +103,7 @@ def create_app() -> FastAPI:
         sharing.router,
         renewals.router,
         cnf.router,
+        human_checks.router,
     ):
         app.include_router(router, prefix="/api")
 
@@ -131,6 +133,11 @@ def create_app() -> FastAPI:
                 "POST",
                 re.compile(r"/api/conversations/[^/]+/attachments$"),
                 MAX_ATTACHMENT_BYTES + 64 * 1024,
+            ),
+            (
+                "POST",
+                re.compile(r"/api/human-check-assignments/[^/]+/returns$"),
+                settings.MAX_TRADE_DOCUMENT_BYTES + 64 * 1024,
             ),
             (
                 "POST",

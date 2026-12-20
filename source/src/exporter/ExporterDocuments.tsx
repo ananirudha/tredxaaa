@@ -8,6 +8,7 @@ import { Tabs } from "../admin/shared";
 import { downloadBlob, errorText, formatDate, formatSize, openBlob, startPolling } from "../tradeApi";
 import { exporterApi, ISSUER_LABELS, type AiCheckRun, type CategoryCode, type DocumentIssuer, type ExporterDocument, type ExporterDocumentList, type Order } from "./exporterApi";
 import { ShareDocuments, Toast } from "./ShareDocuments";
+import { CheckMethodChoice, HumanCheckRequestForm, HumanCheckRequestList, useHumanCheckConfig, useMyHumanChecks, type CheckMethod, type CheckableDocument } from "../humanCheck/HumanCheckRequester";
 
 const ACCEPT = ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png";
 const ALLOWED = /\.(pdf|jpe?g|png)$/i;
@@ -33,6 +34,9 @@ export function ExporterDocuments({ initialRequestId, go }: { initialRequestId?:
   const [busy, setBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState<string>();
   const [runOpen, setRunOpen] = useState<string>();
+  const [checkMethod, setCheckMethod] = useState<CheckMethod>("AI");
+  const humanCheckConfig = useHumanCheckConfig();
+  const humanChecks = useMyHumanChecks(orderId || undefined);
 
   useEffect(() => {
     exporterApi.orders()
@@ -165,7 +169,14 @@ export function ExporterDocuments({ initialRequestId, go }: { initialRequestId?:
           </table></div>}
       </section>
 
-      {list.eligible_count > 0 && <section className="panel verification-start" aria-live="polite" aria-labelledby="ai-check-title">
+      {!closed && <CheckMethodChoice value={checkMethod} onChange={setCheckMethod} fee={humanCheckConfig.config?.fee_per_file} currency={humanCheckConfig.config?.currency} aiNote="Tradexa's AI Check across the documents of this order, as before."/>}
+      {!closed && checkMethod === "HUMAN" && <HumanCheckRequestForm
+        documents={list.documents.filter((document) => document.origin === "OWN" && document.current_version).map((document): CheckableDocument => ({
+          id: document.id, versionId: document.current_version!.id, label: document.document_type, filename: document.current_version!.filename, size: document.current_version!.size, version: document.current_version!.version,
+        }))}
+        requests={humanChecks.requests} config={humanCheckConfig.config} onSubmitted={() => void humanChecks.reload()}
+        intro={humanCheckConfig.error || "Select the documents you uploaded that a C&F professional should check and correct."}/>}
+      {(closed || checkMethod === "AI") && list.eligible_count > 0 && <section className="panel verification-start" aria-live="polite" aria-labelledby="ai-check-title">
         <div>
           <h2 id="ai-check-title">AI Check</h2>
           {running ? <p className="verification-processing" role="status"><span className="verification-spinner" aria-hidden="true"/>Processing: reading each document, extracting its fields and comparing them across the documents uploaded so far.</p>
@@ -181,6 +192,7 @@ export function ExporterDocuments({ initialRequestId, go }: { initialRequestId?:
           <tbody>{runs.map((item) => <tr key={item.id}><td>{formatDate(item.created_at)}</td><td>{item.items.length}</td><td><Badge tone={item.status === "FAILED" ? "red" : item.summary.discrepancies ? "red" : item.status === "PROCESSING" ? "blue" : "green"}>{item.status === "COMPLETED" ? (item.summary.discrepancies ? `${item.summary.discrepancies} with discrepancies` : `${item.summary.verified} verified`) : item.status_label}</Badge></td><td><button className="text-button" onClick={() => setRunOpen(item.id)} disabled={openRun?.id === item.id}>{openRun?.id === item.id ? "Shown" : "View"}</button></td></tr>)}</tbody>
         </table></div></section>}
 
+      <HumanCheckRequestList requests={humanChecks.requests} error={humanChecks.error}/>
       <ShareDocuments importRequestId={orderId} onChanged={() => void load()}/>
     </>}
     {order && !list && !error && <p className="verification-empty" role="status">Loading documents…</p>}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { DocumentVerification, NewImportRequestForm } from "./DocumentVerification";
 import { attentionItems, documentHealth, isActive, journey as requestJourney, requestState, shortDate, timeAgo, useImporterSnapshot } from "./importerData";
 import { AssignAgentModal, ImporterClearanceProgress } from "./ImporterClearance";
-import { AdminAI, AdminAudit, AdminConfig, AdminOverview, AdminReports, AdminTrades, AdminUsers, AdminVerification } from "./admin";
+import { AdminAI, AdminAudit, AdminConfig, AdminHumanChecks, AdminOverview, AdminReports, AdminTrades, AdminUsers, AdminVerification } from "./admin";
 import { errorText, formatDate, notificationsApi, startPolling, tradeApi, type Agent, type ExporterRequest, type Notification, type NotificationPreference } from "./tradeApi";
 import { BusinessDashboard, ChangePassword, MockOTPVerification, RegistrationFlow, RenewalPage, VerificationStatus, type BusinessRole } from "./TradexaBusiness";
 import { emailError, personNameError } from "./validation";
@@ -16,12 +16,13 @@ import { ExporterOverviewPage, ExporterProducts, FindImporters, ProductBrowser, 
 import { ExporterDocuments } from "./exporter/ExporterDocuments";
 import { ShareDocuments } from "./exporter/ShareDocuments";
 import { CnfClearance, CnfClients, CnfDocumentReview, CnfOverviewPage } from "./cnf/CnfWorkspace";
+import { CnfHumanChecks } from "./humanCheck/CnfHumanChecks";
 import { AccountSecurity } from "./settings/AccountSecurity";
-type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Verification Status" | "BuyerRequests" | "Products" | "TradeRequests"
-  | "AdminOverview" | "AdminUsers" | "AdminVerification" | "AdminTrades" | "AdminReports" | "AdminAI" | "AdminAudit" | "AdminConfig";
+type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Verification Status" | "BuyerRequests" | "Products" | "TradeRequests" | "HumanChecks"
+  | "AdminOverview" | "AdminUsers" | "AdminVerification" | "AdminTrades" | "AdminReports" | "AdminAI" | "AdminAudit" | "AdminConfig" | "AdminHumanChecks";
 /** Optional record to open on the page being navigated to (from notifications and cross-links). */
 type Focus = { id?: string; requestId?: string; action?: string };
-const PAGES: Page[] = ["Overview", "Marketplace", "Agents", "Orders", "Documents", "Clearance", "Shipments", "Messages", "Notifications", "Compliance", "Settings", "Business Verification", "Renewal", "Verification Status", "BuyerRequests", "Products", "TradeRequests", "AdminOverview", "AdminUsers", "AdminVerification", "AdminTrades", "AdminReports", "AdminAI", "AdminAudit", "AdminConfig"];
+const PAGES: Page[] = ["Overview", "Marketplace", "Agents", "Orders", "Documents", "Clearance", "Shipments", "Messages", "Notifications", "Compliance", "Settings", "Business Verification", "Renewal", "Verification Status", "BuyerRequests", "Products", "TradeRequests", "HumanChecks", "AdminOverview", "AdminUsers", "AdminVerification", "AdminTrades", "AdminReports", "AdminAI", "AdminAudit", "AdminConfig", "AdminHumanChecks"];
 function pageFromLink(page: string | undefined): Page {
   if (page === "Dashboard") return "Overview";
   if (page === "Registration") return "Business Verification";
@@ -114,6 +115,7 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
   "C&F Agent": [
     { label: "Overview", page: "Overview", icon: "grid" },
     { label: "Clearance Management", page: "Clearance", icon: "shield" }, { label: "Document Review", page: "Documents", icon: "file" },
+    { label: "Human Check Assignments", page: "HumanChecks", icon: "check" },
     { label: "Client Management", page: "Marketplace", icon: "users" }, { label: "Shipment Tracking", page: "Shipments", icon: "truck" },
     { label: "Messages", page: "Messages", icon: "chat" },
     { label: "Business Verification", page: "Business Verification", icon: "shield" },
@@ -122,6 +124,7 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
   Administrator: [
     { label: "Overview", page: "AdminOverview", icon: "grid" }, { label: "User Management", page: "AdminUsers", icon: "users" },
     { label: "Business Verification", page: "AdminVerification", icon: "shield" }, { label: "Trade Monitoring", page: "AdminTrades", icon: "box" },
+    { label: "Human Check Requests", page: "AdminHumanChecks", icon: "check" },
     { label: "Reports & Analytics", page: "AdminReports", icon: "file" }, { label: "AI System Monitoring", page: "AdminAI", icon: "sparkle" },
     { label: "Audit Logs", page: "AdminAudit", icon: "file" }, { label: "Configuration", page: "AdminConfig", icon: "settings" },
   ],
@@ -1064,6 +1067,8 @@ export default function App() {
       {page === "AdminUsers" && <AdminUsers key={focus.id ?? "users"} go={(next, id) => setPage(next as Page, { id })} currentUserId={user.id} initialUserId={focus.id}/>}
       {page === "AdminVerification" && <AdminVerification key={focus.id ?? focus.action ?? "queue"} initialApplicationId={focus.id} initialSubmissionId={focus.action?.startsWith("submission:") ? focus.action.slice("submission:".length) : undefined}/>}
       {page === "AdminTrades" && <AdminTrades key={focus.id ?? "trades"} initialTradeId={focus.id}/>}
+      {page === "AdminHumanChecks" && <AdminHumanChecks key={focus.id ?? "human-checks"} initialRequestId={focus.id}/>}
+      {page === "HumanChecks" && role === "C&F Agent" && <CnfHumanChecks key={focus.id ?? "human-check-assignments"} focusId={focus.id}/>}
       {page === "AdminReports" && <AdminReports/>}
       {page === "AdminAI" && <AdminAI/>}
       {page === "AdminAudit" && <AdminAudit key={focus.id ?? "audit"} initialTargetUserId={focus.id}/>}

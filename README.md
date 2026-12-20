@@ -35,6 +35,21 @@ The trade workflow is stored on the server. Nothing is kept in the browser any m
 
 The AI services (verification, human review, Bill of Entry) are called by the backend only; configure them with the `AI_*` variables in `backend/.env.example`. The browser never talks to them directly, so the former `VITE_DOCUMENT_VERIFICATION_ENDPOINT`, `VITE_HUMAN_REVIEW_ENDPOINT` and `VITE_BILL_OF_ENTRY_ENDPOINT` variables are gone. AI results assist review; they do not prove authenticity or constitute Customs approval.
 
+## Human document checking
+
+Importers and exporters (their own Document Center files) can choose **Human Check** instead of AI Check. The fee is fixed on the server at ৳1,250 per file (`HUMAN_CHECK_FEE_MINOR`); the client only displays it and must repeat the total it showed, so a changed fee is refused rather than charged.
+
+1. The requester selects files and confirms the total. One payment covers the submission (`HCS-…`); each file becomes its own request (`HCR-…`).
+2. **Administrator → Human Check Requests:** preview/download the original, see the requester, order and payment, and assign each file to a registered, approved, active C&F agent, optionally with a deadline and instructions (`HCA-…`).
+3. **C&F agent → Human Check Assignments:** open the original, start the review, upload the corrected file with checking notes and submit it to the administrator.
+4. The administrator accepts the corrected file (request **Completed**, requester notified, corrected file shown in their Document Center next to the untouched original) or returns it for further correction with a reason.
+
+C&F agents don't request human checks: they run **AI Check** on the importer documents of an accepted case from **Document Review** (`POST /api/cnf/documents/{id}/ai-check`, same engine and results as the importer's own verification), and they are the professionals the administrator assigns human checks to.
+
+Statuses: Submitted → Awaiting Assignment → Assigned → Under Review → Submitted to Administrator ⇄ Revision Required → Completed (Cancelled only when the payment fails). Every status change is kept in `human_check_events` and in the audit log; corrected files are append-only and never replace a Document Center version. The requester never sees the assigned agent's identity, the administrator's notes or an unaccepted corrected file.
+
+**Payment:** human checks use the same `PaymentProvider` as registration and renewal fees. With `PAYMENT_PROVIDER=mock` (the only provider today) payments are recorded with `is_test = true` and no money moves; the UI and admin views say so. Collecting real money needs a gateway provider (see `backend/app/services/payments/__init__.py`); a provider that answers `PENDING` leaves the requests in **Submitted** until it confirms, and they can't be assigned before that.
+
 ## Development-only developer account
 
 The Vite development server can seed and authenticate a dedicated `DEVELOPER` account. Set `TRADexa_DEV_PASSWORD` to the desired development password and run `npm run seed:dev-account` from `source/`. The account file is written under ignored `source/.dev/` with a salted scrypt password hash; it is not a database and should not be deployed.

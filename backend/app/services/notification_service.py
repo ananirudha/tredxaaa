@@ -39,6 +39,8 @@ KINDS: dict[str, Kind] = {
     "trade_flag": Kind("Trade needs attention", "admin", False),
     "licence_expiring": Kind("Licences expiring", "admin", False),
     "renewal_submitted": Kind("Renewal or re-verification submitted", "admin", True),
+    "human_check_submitted": Kind("Human check requested", "admin", True),
+    "human_check_returned": Kind("Corrected file returned for human check", "admin", True),
     # business users
     "application_decision": Kind("Application decision", "user", False, configurable=False),
     "application_changes_requested": Kind(
@@ -71,6 +73,9 @@ KINDS: dict[str, Kind] = {
     "ai_check_completed": Kind("AI Check completed or discrepancy found", "user", False),
     "renewal_reminder": Kind("Document renewal reminder", "user", True),
     "renewal_decision": Kind("Renewal approved or rejected", "user", True),
+    "human_check_assigned": Kind("Human check assigned to you", "user", True),
+    "human_check_update": Kind("Human check assignment update", "user", True),
+    "human_check_completed": Kind("Human check completed", "user", True),
     "reverification_requested": Kind(
         "Business re-verification requested", "user", True, configurable=False
     ),
