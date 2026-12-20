@@ -113,15 +113,19 @@ export const ISSUER_LABELS: Record<DocumentIssuer, string> = {
 
 export type ShareParty = { id: string; company: string; name: string; role: string };
 export type Share = {
-  id: string; direction: "SENT" | "RECEIVED"; status: string; status_label: string; document_id: string; version_id: string;
+  id: string; direction: "SENT" | "RECEIVED"; status: string; status_label: string;
+  /** DOCUMENT = a Document Center version; CLEARANCE = a C&F agent's clearance record. */
+  source: "DOCUMENT" | "CLEARANCE"; document_id: string | null; version_id: string | null; clearance_document_id: string | null;
   document_type: string; category: string; category_label: string; filename: string; size: number; content_type: string; version: number;
   sender: ShareParty; recipient: ShareParty; order: { id: string; reference: string; title: string }; trade_request_reference: string | null;
   note: string; shared_at: string; expires_at: string | null; revoked_at: string | null; last_downloaded_at: string | null;
   download_count: number; can_download: boolean; can_revoke: boolean;
 };
-export type ShareTarget = { order: { id: string; reference: string; title: string }; counterpart: ShareParty };
+/** Every other party of the order the user may share with: importer, confirmed exporter, accepted C&F agent. */
+export type ShareTarget = { order: { id: string; reference: string; title: string }; counterpart: ShareParty; parties: ShareParty[] };
 export type ShareableDocument = {
-  document_id: string; version_id: string; label: string; category_label: string; filename: string; version: number; size: number; already_shared: boolean;
+  source: "DOCUMENT" | "CLEARANCE"; document_id: string; version_id: string; label: string; category_label: string; filename: string;
+  version: number; size: number; already_shared: boolean; shared_with: string[];
 };
 
 // ---- renewals --------------------------------------------------------------------------------
@@ -210,6 +214,9 @@ export const sharingApi = {
     apiFetch<Share[]>(`/api/documents/shared${query({ direction, import_request_id: importRequestId })}`),
   share: (documentId: string, body: { recipient_id: string; version_id?: string; note?: string; expires_in_days?: number }) =>
     apiFetch<Share>(`/api/documents/${documentId}/share`, { method: "POST", body }),
+  /** C&F agents: share a clearance record with the importer or the connected exporter. */
+  shareClearance: (clearanceDocumentId: string, body: { recipient_id: string; note?: string; expires_in_days?: number }) =>
+    apiFetch<Share>(`/api/clearance-documents/${clearanceDocumentId}/share`, { method: "POST", body }),
   download: (shareId: string) => apiFetchBlob(`/api/documents/shared/${shareId}/download`),
   revoke: (shareId: string) => apiFetch<Share>(`/api/documents/shared/${shareId}/revoke`, { method: "PATCH" }),
 };

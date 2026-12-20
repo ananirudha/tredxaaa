@@ -654,6 +654,21 @@ async def _prepare_bill_of_entry(session: AsyncSession, job: AiJob) -> Prepared:
             entity_id=assignment_id,
             details={"version": version, "kind": "AI_DRAFT"},
         )
+        if j.requested_by is not None:
+            missing = len(parsed["missingInformation"] or [])
+            await notification_service.notify(
+                s,
+                [j.requested_by],
+                "boe_draft_ready",
+                f"Bill of Entry draft v{version} is ready for {request.reference}",
+                f"{missing} field(s) still pending. Review and edit it before any submission."
+                if missing
+                else "Review and edit it before any submission.",
+                link={"page": "Clearance", "id": str(assignment_id)},
+                entity_type="assignment",
+                entity_id=assignment_id,
+                event_key=f"boe-draft-{version}",
+            )
         return None
 
     return Prepared(

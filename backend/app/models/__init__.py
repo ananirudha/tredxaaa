@@ -26,6 +26,7 @@ from app.models.enums import (
     DocumentIssuer,
     DocumentKind,
     DocumentParty,
+    DocumentReviewStatus,
     DraftKind,
     ExporterLinkStatus,
     HumanReviewStatus,
@@ -61,7 +62,7 @@ from app.models.messaging import (
 from app.models.notification import AiJob, Notification, NotificationPreference, PlatformSetting
 from app.models.otp import EmailOtp
 from app.models.renewal import BusinessDocumentSubmission
-from app.models.sharing import DocumentDownloadLog, DocumentShare, VerificationRun
+from app.models.sharing import DocumentDownloadLog, DocumentReview, DocumentShare, VerificationRun
 from app.models.shipment import Shipment, ShipmentEvent
 from app.models.token import RefreshToken
 from app.models.trade import (
@@ -119,6 +120,8 @@ __all__ = [
     "DocumentIssuer",
     "DocumentKind",
     "DocumentParty",
+    "DocumentReview",
+    "DocumentReviewStatus",
     "DocumentShare",
     "DocumentVerification",
     "DraftKind",

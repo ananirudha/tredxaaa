@@ -341,6 +341,14 @@ class ShareStatus(enum.StrEnum):
     REVOKED = "REVOKED"
 
 
+class DocumentReviewStatus(enum.StrEnum):
+    """A C&F agent's review of one document version."""
+
+    REVIEWED = "REVIEWED"
+    CORRECTION_REQUIRED = "CORRECTION_REQUIRED"
+    PENDING_INFORMATION = "PENDING_INFORMATION"
+
+
 class VerificationRunStatus(enum.StrEnum):
     PROCESSING = "PROCESSING"
     COMPLETED = "COMPLETED"

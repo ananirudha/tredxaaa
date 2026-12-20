@@ -1,20 +1,21 @@
-"""Explicit document shares between the two parties of an order, their download history,
-and the exporter's AI Check runs.
+"""Explicit document shares between the parties of an order (importer, confirmed exporter,
+accepted C&F agent), their download history, the exporter's AI Check runs, and C&F agents'
+reviews of document versions.
 
-A share points at one stored version of the sender's document: the file is never copied, and
-revoking a share leaves the original untouched.
+A share points at one stored version of the sender's document, or at one of the agent's
+clearance records: the file is never copied, and revoking a share leaves the original untouched.
 """
 
 import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Enum, ForeignKey, Index, Integer, String, Uuid, func, text
+from sqlalchemy import CheckConstraint, Enum, ForeignKey, Index, Integer, String, Uuid, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, utcnow
-from app.models.enums import ShareStatus, VerificationRunStatus
+from app.models.enums import DocumentReviewStatus, ShareStatus, VerificationRunStatus
 
 
 class DocumentShare(Base):
@@ -28,16 +29,34 @@ class DocumentShare(Base):
             unique=True,
             postgresql_where=text("status <> 'REVOKED'"),
         ),
+        Index(
+            "uq_document_shares_live_clearance",
+            "clearance_document_id",
+            "recipient_id",
+            unique=True,
+            postgresql_where=text("status <> 'REVOKED'"),
+        ),
+        # Either a Document Center version or a C&F clearance record, never both.
+        CheckConstraint(
+            "(version_id IS NOT NULL AND document_id IS NOT NULL"
+            " AND clearance_document_id IS NULL)"
+            " OR (version_id IS NULL AND document_id IS NULL"
+            " AND clearance_document_id IS NOT NULL)",
+            name="one_source",
+        ),
         Index("ix_document_shares_recipient", "recipient_id", "shared_at"),
         Index("ix_document_shares_sender", "sender_id", "shared_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    document_id: Mapped[uuid.UUID] = mapped_column(
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("trade_documents.id", ondelete="CASCADE"), index=True
     )
-    version_id: Mapped[uuid.UUID] = mapped_column(
+    version_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("trade_document_versions.id", ondelete="CASCADE")
+    )
+    clearance_document_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("clearance_documents.id", ondelete="CASCADE"), index=True
     )
     import_request_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("import_requests.id", ondelete="CASCADE"), index=True
@@ -111,3 +130,33 @@ class VerificationRun(Base):
     error_message: Mapped[str | None] = mapped_column(String(1000))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now(), default=utcnow)
     finished_at: Mapped[datetime | None]
+
+
+class DocumentReview(Base):
+    """Append-only: a C&F agent's review of one document version. A new version starts with
+    no review; earlier versions keep theirs."""
+
+    __tablename__ = "document_reviews"
+    __table_args__ = (Index("ix_document_reviews_version", "version_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("trade_documents.id", ondelete="CASCADE"), index=True
+    )
+    version_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("trade_document_versions.id", ondelete="CASCADE")
+    )
+    import_request_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("import_requests.id", ondelete="CASCADE"), index=True
+    )
+    assignment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("cnf_assignments.id", ondelete="CASCADE"), index=True
+    )
+    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    status: Mapped[DocumentReviewStatus] = mapped_column(
+        Enum(DocumentReviewStatus, name="document_review_status")
+    )
+    comment: Mapped[str] = mapped_column(String(2000), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now(), default=utcnow)

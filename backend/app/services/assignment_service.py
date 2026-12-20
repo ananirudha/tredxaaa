@@ -56,7 +56,7 @@ from app.schemas.trade import (
     StatusUpdateOut,
     TimelineEvent,
 )
-from app.services import audit_service, notification_service, trade_service
+from app.services import audit_service, messaging_service, notification_service, trade_service
 from app.services.ai import jobs
 from app.services.trade_constants import BOE_FIELDS, BOE_KEYS, ISO_4217
 from app.services.uploads import read_file, store_upload
@@ -473,6 +473,9 @@ async def accept(
         raise RuntimeError("request is missing")
     if request.status is ImportRequestStatus.OPEN:
         request.status = ImportRequestStatus.IN_CLEARANCE
+    await db.flush()
+    # The private importer ↔ agent conversation for this order opens with the acceptance.
+    await messaging_service.open_assignment_chat(db, assignment, agent, request.reference)
     audit_service.record(
         db,
         "trade.assignment_accepted",

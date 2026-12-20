@@ -91,7 +91,7 @@ export function MessagesPage({ role, focusId, go }: { role: string; focusId?: st
           : visible.length === 0 ? <p className="messages-empty">No conversations match “{search}”.</p>
           : visible.map((c) => <button className={c.id === selectedId ? "active" : ""} key={c.id} onClick={() => setSelectedId(c.id)}>
             <div className="avatar">{initials(c.title)}</div>
-            <div><strong>{c.title}</strong><p>{c.last_message ? (c.last_message.deleted ? "Message deleted" : `${c.last_message.is_mine ? "You: " : ""}${c.last_message.preview}`) : c.import_request ? `${c.kind_label} · ${c.import_request.reference}` : c.trade_request ? `${c.kind_label} · ${c.trade_request.reference}` : "No messages yet"}</p></div>
+            <div><strong>{c.title}{c.kind === "ASSIGNMENT" && c.import_request ? ` · ${c.import_request.reference}` : ""}</strong><p>{c.last_message ? (c.last_message.deleted ? "Message deleted" : `${c.last_message.is_mine ? "You: " : ""}${c.last_message.preview}`) : c.import_request ? `${c.kind_label} · ${c.import_request.reference}` : c.trade_request ? `${c.kind_label} · ${c.trade_request.reference}` : "No messages yet"}</p></div>
             <span>{listTime(c.last_message_at ?? c.created_at)}{c.unread_count > 0 && <em aria-label={`${c.unread_count} unread`}>{c.unread_count > 99 ? "99+" : c.unread_count}</em>}</span>
           </button>)}
       </aside>

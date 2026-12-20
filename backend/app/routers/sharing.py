@@ -1,5 +1,6 @@
-"""Two-way document sharing between the importer and exporter of a confirmed order. The
-same endpoints serve both roles; the service decides from the session who may do what."""
+"""Document sharing between the parties of an order (importer, confirmed exporter, accepted
+C&F agent). The same endpoints serve every role; the service decides from the session who may
+do what."""
 
 import uuid
 from typing import Annotated
@@ -59,6 +60,22 @@ async def share_document(
     return (await sharing_service.shares_out(db, user, [record]))[0]
 
 
+@router.post(
+    "/clearance-documents/{clearance_document_id}/share", response_model=ShareOut, status_code=201
+)
+async def share_clearance_document(
+    clearance_document_id: uuid.UUID,
+    data: ShareIn,
+    user: VerifiedBusiness,
+    db: DbSession,
+    client: Client,
+) -> ShareOut:
+    """A C&F agent shares a clearance record with the importer or the connected exporter."""
+    enforce("document_share", ["30/minute"], str(user.id))
+    record = await sharing_service.share_clearance(db, user, clearance_document_id, data, client.ip)
+    return (await sharing_service.shares_out(db, user, [record]))[0]
+
+
 @router.get("/documents/shared/{share_id}", response_model=ShareOut)
 async def get_share(share_id: uuid.UUID, user: VerifiedBusiness, db: DbSession) -> ShareOut:
     record = await sharing_service.get_share(db, user, share_id)
@@ -69,8 +86,8 @@ async def get_share(share_id: uuid.UUID, user: VerifiedBusiness, db: DbSession) 
 async def download_share(
     share_id: uuid.UUID, user: VerifiedBusiness, db: DbSession, client: Client
 ) -> Response:
-    data, version = await sharing_service.download(db, user, share_id, client.ip)
-    return attachment(data, version.content_type, version.original_filename)
+    data, content_type, filename = await sharing_service.download(db, user, share_id, client.ip)
+    return attachment(data, content_type, filename)
 
 
 @router.patch("/documents/shared/{share_id}/revoke", response_model=ShareOut)
