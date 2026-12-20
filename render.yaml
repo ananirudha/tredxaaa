@@ -1,13 +1,6 @@
-# Render Blueprint: the Tradexa API (backend/) and its PostgreSQL database.
+# Render Blueprint: the Tradexa API (backend/). The database and file storage are on Supabase.
 # Dashboard -> New -> Blueprint -> pick this repository. Render asks for every "sync: false"
 # value when the blueprint is created. See backend/README.md "Deploying".
-
-databases:
-  - name: tradexa-db
-    plan: free            # free databases expire after 30 days; use a paid plan for real data
-    databaseName: tradexa
-    user: tradexa
-    postgresMajorVersion: "16"
 
 services:
   - type: web
@@ -17,7 +10,8 @@ services:
     rootDir: backend
     buildCommand: pip install uv && uv sync --frozen --no-dev
     # --no-dev keeps "uv run" from installing the test tools at start-up.
-    startCommand: uv run --no-dev alembic upgrade head && uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    # Migrations, then the idempotent admin seed (never blocks start-up), then the API.
+    startCommand: uv run --no-dev alembic upgrade head && (uv run --no-dev python -m scripts.seed || true) && uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
     healthCheckPath: /api/health
     envVars:
       # Use Render's Python 3.12 (pyproject requires <3.13) and keep the venv self-contained,
@@ -34,10 +28,11 @@ services:
         generateValue: true
       - key: OTP_HMAC_KEY
         generateValue: true
-      - key: DATABASE_URL     # postgresql://... is converted to postgresql+asyncpg:// by config.py
-        fromDatabase:
-          name: tradexa-db
-          property: connectionString
+      # Supabase -> Connect -> "Session pooler" URI (port 5432, IPv4), with ?sslmode=require.
+      # Not the direct db.<ref>.supabase.co URI (IPv6 only) and not the transaction pooler (6543).
+      # postgresql://... is converted to postgresql+asyncpg:// by config.py.
+      - key: DATABASE_URL
+        sync: false
       - key: DB_POOL_SIZE
         value: "5"
       - key: DB_MAX_OVERFLOW
