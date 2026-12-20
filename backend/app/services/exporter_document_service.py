@@ -25,6 +25,8 @@ from app.models import (
     DocumentCategory,
     DocumentIssuer,
     DocumentParty,
+    DocumentReview,
+    DocumentReviewStatus,
     DocumentShare,
     DocumentVerification,
     ExporterLinkStatus,
@@ -318,12 +320,23 @@ async def _own_documents_out(
         for j in (await db.scalars(select(AiJob).where(AiJob.id.in_(job_ids))) if job_ids else [])
     }
     version_numbers = {v.id: v.version for vs in versions.values() for v in vs}
+    # A C&F agent's latest review of the current version (exporter documents shared with it).
+    reviewed: dict[uuid.UUID, DocumentReviewStatus] = {}
+    if current_ids:
+        for review in await db.scalars(
+            select(DocumentReview)
+            .where(DocumentReview.version_id.in_(current_ids))
+            .order_by(DocumentReview.created_at)
+        ):
+            reviewed[review.version_id] = review.status
     shares: dict[uuid.UUID, list[ShareSummaryOut]] = {}
     for s in await db.scalars(
         select(DocumentShare)
         .where(DocumentShare.document_id.in_(doc_ids), DocumentShare.sender_id == user.id)
         .order_by(DocumentShare.shared_at.desc())
     ):
+        if s.document_id is None:  # pragma: no cover - filtered by document_id above
+            continue
         status = effective_share_status(s)
         shares.setdefault(s.document_id, []).append(
             ShareSummaryOut(
@@ -331,7 +344,7 @@ async def _own_documents_out(
                 recipient_company=s.recipient_company,
                 status=status,
                 status_label=SHARE_STATUS_LABELS[status],
-                version=version_numbers.get(s.version_id, 0),
+                version=version_numbers.get(s.version_id, 0) if s.version_id else 0,
                 shared_at=s.shared_at,
             )
         )
@@ -347,6 +360,10 @@ async def _own_documents_out(
             if verification
             else "UPLOADED"
         )
+        if current is not None and reviewed.get(current.id) is (
+            DocumentReviewStatus.CORRECTION_REQUIRED
+        ):
+            status = "RESUBMISSION_REQUIRED"
         out.append(
             ExporterDocumentOut(
                 id=d.id,
@@ -853,6 +870,8 @@ async def start_check(
         )
     seen = {i["version_id"] for i in items}
     for share, d in received:
+        if share.version_id is None:  # pragma: no cover - joined on version_id
+            continue
         v = versions[share.version_id]
         if str(v.id) in seen:
             continue

@@ -64,6 +64,10 @@ KINDS: dict[str, Kind] = {
     "order_confirmed": Kind("New order confirmed", "user", True),
     "document_shared": Kind("Document shared with you", "user", False),
     "document_share_revoked": Kind("Document share revoked", "user", False),
+    "document_review": Kind(
+        "C&F document review (correction or information requests)", "user", True
+    ),
+    "boe_draft_ready": Kind("AI Bill of Entry draft ready", "user", False),
     "ai_check_completed": Kind("AI Check completed or discrepancy found", "user", False),
     "renewal_reminder": Kind("Document renewal reminder", "user", True),
     "renewal_decision": Kind("Renewal approved or rejected", "user", True),

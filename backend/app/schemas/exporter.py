@@ -455,8 +455,11 @@ class ShareOut(BaseModel):
     direction: Literal["SENT", "RECEIVED"]
     status: str
     status_label: str
-    document_id: uuid.UUID
-    version_id: uuid.UUID
+    # DOCUMENT = a Document Center version; CLEARANCE = a C&F agent's clearance record.
+    source: Literal["DOCUMENT", "CLEARANCE"] = "DOCUMENT"
+    document_id: uuid.UUID | None
+    version_id: uuid.UUID | None
+    clearance_document_id: uuid.UUID | None = None
     document_type: str
     category: str
     category_label: str
@@ -480,10 +483,15 @@ class ShareOut(BaseModel):
 
 class ShareTargetOut(BaseModel):
     order: ShareOrderOut
+    # The first other party (kept for older clients); `parties` lists every one the user may
+    # share with on this order: importer, confirmed exporter, accepted C&F agent.
     counterpart: SharePartyOut
+    parties: list[SharePartyOut]
 
 
 class ShareableDocumentOut(BaseModel):
+    source: Literal["DOCUMENT", "CLEARANCE"] = "DOCUMENT"
+    # For CLEARANCE, document_id and version_id are both the clearance record's id.
     document_id: uuid.UUID
     version_id: uuid.UUID
     label: str
@@ -492,6 +500,8 @@ class ShareableDocumentOut(BaseModel):
     version: int
     size: int
     already_shared: bool
+    # Recipient ids that already have a live share of this version.
+    shared_with: list[uuid.UUID] = Field(default_factory=list)
 
 
 # ---- renewals and re-verification --------------------------------------------------------------

@@ -317,6 +317,15 @@ export const authApi = {
     apiFetch<{ message: string }>("/api/auth/password/reset", { method: "POST", body: { email, code, new_password }, auth: false }),
   changePassword: (current_password: string, new_password: string) =>
     apiFetch<ApiUser>("/api/auth/password/change", { method: "POST", body: { current_password, new_password } }),
+  sessions: () => apiFetch<SessionInfo[]>("/api/auth/sessions"),
+  revokeSession: (familyId: string) => apiFetch<void>(`/api/auth/sessions/${familyId}`, { method: "DELETE" }),
+  logoutAll: () => apiFetch<void>("/api/auth/logout-all", { method: "POST" }),
+};
+
+/** One signed-in device (a refresh-token family). */
+export type SessionInfo = {
+  family_id: string; started_at: string; last_active_at: string; expires_at: string;
+  user_agent: string | null; ip: string | null; persistent: boolean; current: boolean;
 };
 
 export const usersApi = {

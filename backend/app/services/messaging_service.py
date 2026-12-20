@@ -536,6 +536,76 @@ async def _still_party(db: AsyncSession, conversation: Conversation, user: User)
     return True
 
 
+async def open_assignment_chat(
+    db: AsyncSession, assignment: CnfAssignment, agent: User, reference: str
+) -> Conversation:
+    """When the agent accepts: the private importer ↔ agent conversation for this one order
+    (one per assignment, never reused across orders), with a system note. Idempotent."""
+    target = await _assignment_target(db, agent, assignment.id)
+    inserted = await db.scalar(
+        insert(Conversation)
+        .values(
+            id=uuid.uuid4(),
+            kind=ConversationKind.ASSIGNMENT,
+            import_request_id=target.import_request_id,
+            assignment_id=assignment.id,
+            created_by=agent.id,
+            created_at=now_utc(),
+        )
+        .on_conflict_do_nothing()
+        .returning(Conversation.id)
+    )
+    conversation = await db.scalar(
+        select(Conversation)
+        .where(
+            Conversation.kind == ConversationKind.ASSIGNMENT,
+            Conversation.assignment_id == assignment.id,
+        )
+        .with_for_update()
+    )
+    if conversation is None:  # pragma: no cover - inserted or already there
+        raise RuntimeError("conversation is missing")
+    await db.execute(
+        insert(ConversationParticipant)
+        .values(
+            [
+                {
+                    "id": uuid.uuid4(),
+                    "conversation_id": conversation.id,
+                    "user_id": member.id,
+                    "role": member.role,
+                    "joined_at": now_utc(),
+                }
+                for member in target.members
+            ]
+        )
+        .on_conflict_do_nothing(constraint="uq_conversation_participants_user")
+    )
+    if inserted is not None:
+        now = now_utc()
+        db.add(
+            Message(
+                conversation_id=conversation.id,
+                sender_id=None,
+                kind=MessageKind.SYSTEM,
+                body=f"{assignment.agent_company} accepted the C&F assignment for {reference}. "
+                "This private conversation is for this order only.",
+                created_at=now,
+            )
+        )
+        conversation.last_message_at = now
+        audit_service.record(
+            db,
+            "conversation.created",
+            actor_id=agent.id,
+            entity_type="conversation",
+            entity_id=conversation.id,
+            details={"kind": "ASSIGNMENT", "automatic": True},
+        )
+    await db.flush()
+    return conversation
+
+
 async def move_to_order(
     db: AsyncSession, trade: TradeRequest, request: ImportRequest
 ) -> Conversation | None:

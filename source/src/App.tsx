@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { CfWorkspace } from "./CfWorkspace";
 import { DocumentVerification, NewImportRequestForm } from "./DocumentVerification";
 import { attentionItems, documentHealth, isActive, journey as requestJourney, requestState, shortDate, timeAgo, useImporterSnapshot } from "./importerData";
 import { AssignAgentModal, ImporterClearanceProgress } from "./ImporterClearance";
@@ -16,6 +15,8 @@ import { messagesApi } from "./messagesApi";
 import { ExporterOverviewPage, ExporterProducts, FindImporters, ProductBrowser, TradeRequests } from "./exporter/ExporterWorkspace";
 import { ExporterDocuments } from "./exporter/ExporterDocuments";
 import { ShareDocuments } from "./exporter/ShareDocuments";
+import { CnfClearance, CnfClients, CnfDocumentReview, CnfOverviewPage } from "./cnf/CnfWorkspace";
+import { AccountSecurity } from "./settings/AccountSecurity";
 type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Verification Status" | "BuyerRequests" | "Products" | "TradeRequests"
   | "AdminOverview" | "AdminUsers" | "AdminVerification" | "AdminTrades" | "AdminReports" | "AdminAI" | "AdminAudit" | "AdminConfig";
 /** Optional record to open on the page being navigated to (from notifications and cross-links). */
@@ -187,15 +188,16 @@ function Overview({ role, userName, go, verificationPending }: { role: Role; use
   const [showRequest, setShowRequest] = useState(false);
   if (role === "Importer") return <ImporterOverview go={go} verificationPending={verificationPending}/>;
   if (role === "Exporter") return <ExporterOverviewPage go={(next, focus) => go(pageFromLink(next), focus)} verificationPending={verificationPending}/>;
+  if (role === "C&F Agent") return <CnfOverviewPage go={(next, focus) => go(pageFromLink(next), focus)} verificationPending={verificationPending}/>;
   return <>
-    <PageTitle title="Greetings!" sub={`Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
+    <PageTitle title="Greetings!" sub={`Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{(role as Role) === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
     {verificationPending && <section className="dashboard-verification-notice" role="status"><div><strong>Your business application is under verification</strong><p>Registration and payment are complete. Our team is reviewing your application and may take up to 24 hours.</p></div><span>24-hour review</span></section>}
     <section className="stats-grid">
       {statsByRole[role].map(([label, value, note, icon], i) => <article className="stat-card" key={label}><div className={`stat-icon c${i}`}><Icon name={icon}/></div><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div></article>)}
     </section>
     <div className="content-grid">
       <section className="panel">
-        <div className="panel-title"><div><h2>{role === "C&F Agent" ? "Active clearance assignments" : role === "Administrator" ? "Verification queue" : "Recent trade activity"}</h2><p>Latest updates across your workspace</p></div><button className="text-button">View all <Icon name="arrow" size={14}/></button></div>
+        <div className="panel-title"><div><h2>{(role as Role) === "C&F Agent" ? "Active clearance assignments" : role === "Administrator" ? "Verification queue" : "Recent trade activity"}</h2><p>Latest updates across your workspace</p></div><button className="text-button">View all <Icon name="arrow" size={14}/></button></div>
         <div className="activity-list">
           {[
             ["Commercial Invoice requires review", "Order TRX-24018 · AI Verification", "12 min ago", "alert", "amber"],
@@ -469,6 +471,7 @@ const NOTIFICATION_TONES: Record<string, [string, string]> = {
   trade_request_received: ["purple", "file"], trade_request_answered: ["blue", "file"], trade_request_update: ["blue", "file"], order_confirmed: ["green", "box"],
   document_shared: ["blue", "file"], document_share_revoked: ["slate", "file"], ai_check_completed: ["green", "sparkle"], renewal_submitted: ["blue", "shield"],
   renewal_reminder: ["amber", "alert"], renewal_decision: ["green", "shield"], reverification_requested: ["amber", "shield"],
+  document_review: ["amber", "file"], boe_draft_ready: ["purple", "sparkle"],
 };
 
 function Notifications({ go, onUnread }: { go: (p: Page, focus?: Focus) => void; onUnread: (count: number) => void }) {
@@ -1028,16 +1031,17 @@ export default function App() {
       {page === "Marketplace" && (role === "Exporter"
         ? <FindImporters key={focus.id ?? "importers"} go={goLink} focusId={focus.id} focusAction={focus.action}/>
         : role === "Importer" ? <ProductBrowser go={goLink}/>
+        : role === "C&F Agent" ? <CnfClients key={focus.id ?? "clients"} focusId={focus.id} go={goLink}/>
         : <Marketplace role={role} go={setPage}/>)}
       {page === "Agents" && <Agents go={setPage} isImporter={role === "Importer"} canMessage={role === "Importer" || role === "Exporter"} requestId={focus.requestId}/>}
       {page === "Documents" && (role === "Importer"
         ? <><DocumentVerification key={documentRequest ?? "documents"} initialRequestId={documentRequest} onFindAgent={(importRequestId, hasAgent) => setPage(hasAgent ? "Clearance" : "Agents", { requestId: importRequestId })}/><ShareDocuments/></>
         : role === "Exporter" ? <ExporterDocuments key={documentRequest ?? "exporter-documents"} initialRequestId={documentRequest} go={goLink}/>
-        : role === "C&F Agent" ? <CfWorkspace key={focus.id ?? "documents"} initialStep={1} initialAssignmentId={focus.id}/>
+        : role === "C&F Agent" ? <CnfDocumentReview key={focus.id ?? "documents"} focusId={focus.id} go={goLink}/>
         : <Documents/>)}
       {page === "Shipments" && <ShipmentTracking key={focus.id ?? "shipments"} role={role} focusId={focus.id} go={setPage}/>}
       {page === "Clearance" && (role === "C&F Agent"
-        ? <CfWorkspace key={focus.id ?? "clearance"} initialAssignmentId={focus.id}/>
+        ? <CnfClearance key={`${focus.id ?? ""}-${focus.action ?? "clearance"}`} focusId={focus.id} focusAction={focus.action} go={goLink}/>
         : role === "Importer"
           ? <><PageTitle eyebrow="ASSIGNED C&F AGENT" title="Your C&F agent" sub="Agent details and customs clearance progress for each import request."/><ImporterClearanceProgress focusAssignmentId={focus.id} onFindAgent={() => setPage("Agents")}/></>
           : <Clearance/>)}
@@ -1048,7 +1052,12 @@ export default function App() {
       {page === "TradeRequests" && <TradeRequests key={`${role}-${focus.id ?? ""}`} side={role === "Importer" ? "importer" : "exporter"} go={goLink} focusId={focus.id}/>}
       {page === "Compliance" && <Compliance/>}
       {page === "Orders" && <Orders role={role} go={setPage}/>}
-      {page === "Settings" && <ProfileSettings/>}
+      {page === "Settings" && <><ProfileSettings/><AccountSecurity onBusinessProfile={isBusinessRole(user.role) ? () => setPage("Business Verification") : undefined} onLogout={async () => {
+        setPage("Overview");
+        setMenu(false);
+        setViewAs("Developer");
+        await auth.logout();
+      }}/></>}
       {page === "Business Verification" && <BusinessDashboard/>}
       {page === "Renewal" && <RenewalPage/>}
       {(page === "AdminOverview" || (page === "Overview" && role === "Administrator")) && <AdminOverview go={(next, id) => setPage(next as Page, { id })}/>}
