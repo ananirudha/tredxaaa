@@ -79,6 +79,14 @@ services:
 
       - key: GOOGLE_CLIENT_ID # empty = Google sign-in off
         sync: false
+
+      # Gemini reads documents for the AI Check (https://aistudio.google.com/apikey).
+      # Empty = the built-in rule-based reader is used. Turn on billing for this key before
+      # real customers upload documents: on the free tier Google may use them.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
       - key: PAYMENT_PROVIDER # mock only for now; the API logs a loud warning in production
         value: mock
       - key: MAX_TRADE_DOCUMENT_BYTES

@@ -13,6 +13,7 @@ from typing import Any
 _upload_dir = tempfile.mkdtemp(prefix="tradexa-test-uploads-")
 os.environ["ENV"] = "test"
 os.environ["UPLOAD_DIR"] = _upload_dir
+os.environ["GEMINI_API_KEY"] = ""  # tests never call Gemini; they mock it
 os.environ.setdefault("JWT_SECRET", secrets.token_urlsafe(48))
 os.environ.setdefault("OTP_HMAC_KEY", secrets.token_urlsafe(48))
 

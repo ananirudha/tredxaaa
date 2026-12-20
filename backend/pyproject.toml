@@ -27,6 +27,7 @@ dependencies = [
     "pypdfium2>=4.30",
     "pillow>=11.0",
     "pytesseract>=0.3.13",
+    "google-genai>=1.0",
 ]
 
 [dependency-groups]

@@ -108,6 +108,16 @@ class Settings(BaseSettings):
     VERIFICATION_MAX_PAGES: int = 10
     LOCAL_VERIFICATION_TIMEOUT_SECONDS: float = 300
 
+    # Google Gemini reads the fields of each document for the built-in verification (it
+    # handles scans and unusual layouts far better than the rule-based reader). The
+    # comparisons and rules stay in Tradexa's own code. Empty key = Gemini is off and the
+    # rule-based reader is used. Get a key at https://aistudio.google.com/apikey.
+    GEMINI_API_KEY: SecretStr | None = None
+    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_TIMEOUT_SECONDS: float = 90
+    # Extra tries after a "too many requests" or "overloaded" answer (free-tier limits).
+    GEMINI_MAX_RETRIES: int = 3
+
     # Periodic checks (trade flags, licence expiry, AI failure alerts); one instance runs
     # them at a time, guarded by a Postgres advisory lock.
     PERIODIC_CHECKS_ENABLED: bool = True
