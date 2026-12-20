@@ -6,7 +6,7 @@ names involved are kept as snapshot columns so history stays readable.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -36,6 +36,9 @@ from app.models.enums import (
     AssignmentStatus,
     ClearanceDocumentType,
     ClearanceStage,
+    DocumentCategory,
+    DocumentIssuer,
+    DocumentParty,
     DraftKind,
     ExporterLinkStatus,
     HumanReviewStatus,
@@ -104,6 +107,7 @@ class TradeDocument(TimestampMixin, Base):
     page, an amended permit); replacing a file adds a version to the same document."""
 
     __tablename__ = "trade_documents"
+    __table_args__ = (Index("ix_trade_documents_order_party", "import_request_id", "party"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     import_request_id: Mapped[uuid.UUID] = mapped_column(
@@ -112,6 +116,22 @@ class TradeDocument(TimestampMixin, Base):
     document_type: Mapped[TradeDocumentType] = mapped_column(
         Enum(TradeDocumentType, name="trade_document_type")
     )
+    # The importer's and the exporter's Document Centers of one order are separate: a
+    # document is visible to the other party only through an explicit share.
+    party: Mapped[DocumentParty] = mapped_column(
+        Enum(DocumentParty, name="document_party"),
+        default=DocumentParty.IMPORTER,
+        server_default=DocumentParty.IMPORTER.value,
+    )
+    owner_id: Mapped[uuid.UUID] = mapped_column(_user_fk(), index=True)
+    category: Mapped[DocumentCategory] = mapped_column(
+        Enum(DocumentCategory, name="document_category")
+    )
+    issuer: Mapped[DocumentIssuer | None] = mapped_column(
+        Enum(DocumentIssuer, name="document_issuer")
+    )
+    issue_date: Mapped[date | None]
+    expiry_date: Mapped[date | None]
     # Deferred: the document and its first version are inserted in the same transaction.
     current_version_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey(
@@ -160,6 +180,10 @@ class DocumentVerification(Base):
     )
     ai_job_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("ai_jobs.id", ondelete="SET NULL"), index=True
+    )
+    # The exporter's AI Check run this result belongs to (null for importer verifications).
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("verification_runs.id", ondelete="SET NULL"), index=True
     )
     status: Mapped[VerificationResult] = mapped_column(
         Enum(VerificationResult, name="verification_result"), index=True

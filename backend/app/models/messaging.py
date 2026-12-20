@@ -2,7 +2,9 @@
 
 Uniqueness is enforced in the database so concurrent "open conversation" calls converge:
 one IMPORT_REQUEST conversation per request, one ASSIGNMENT conversation per assignment and
-one DIRECT conversation per unordered pair of users (direct_key = "<smaller id>:<larger id>").
+one DIRECT conversation per unordered pair of users (direct_key = "<smaller id>:<larger id>")
+and one conversation per trade request. When a trade request is accepted its conversation
+becomes the order's IMPORT_REQUEST conversation (same row, so no message is lost).
 """
 
 import uuid
@@ -50,9 +52,12 @@ class Conversation(Base):
         CheckConstraint(
             "(kind = 'IMPORT_REQUEST' AND import_request_id IS NOT NULL AND assignment_id IS NULL"
             " AND direct_key IS NULL)"
-            " OR (kind = 'ASSIGNMENT' AND assignment_id IS NOT NULL AND direct_key IS NULL)"
+            " OR (kind = 'ASSIGNMENT' AND assignment_id IS NOT NULL AND direct_key IS NULL"
+            " AND trade_request_id IS NULL)"
             " OR (kind = 'DIRECT' AND direct_key IS NOT NULL AND import_request_id IS NULL"
-            " AND assignment_id IS NULL)",
+            " AND assignment_id IS NULL AND trade_request_id IS NULL)"
+            " OR (kind = 'TRADE_REQUEST' AND trade_request_id IS NOT NULL"
+            " AND import_request_id IS NULL AND assignment_id IS NULL AND direct_key IS NULL)",
             name="kind_links",
         ),
     )
@@ -66,6 +71,10 @@ class Conversation(Base):
         ForeignKey("cnf_assignments.id", ondelete="CASCADE"), index=True
     )
     direct_key: Mapped[str | None] = mapped_column(String(80), unique=True)
+    # One negotiation per trade request; kept when it turns into the order's conversation.
+    trade_request_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("trade_requests.id", ondelete="CASCADE"), unique=True
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )

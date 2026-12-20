@@ -33,7 +33,7 @@ from app.models import (
     User,
     clearance_status_update_documents,
 )
-from app.models.enums import ACTIVE_ASSIGNMENT_STATUSES, STAGE_DOCUMENTS
+from app.models.enums import ACTIVE_ASSIGNMENT_STATUSES, STAGE_DOCUMENTS, DocumentParty
 from app.schemas.common import (
     CLEARANCE_DOCUMENT_LABELS,
     CLEARANCE_STAGE_LABELS,
@@ -249,6 +249,7 @@ async def assignments_out(
                 current = await db.execute(
                     select(TradeDocument.id, TradeDocument.current_version_id).where(
                         TradeDocument.import_request_id == a.import_request_id,
+                        TradeDocument.party == DocumentParty.IMPORTER,
                         TradeDocument.removed_at.is_(None),
                         TradeDocument.current_version_id.is_not(None),
                     )
@@ -655,6 +656,7 @@ async def mark_seen(
         select(TradeDocument).where(
             TradeDocument.id == document_id,
             TradeDocument.import_request_id == assignment.import_request_id,
+            TradeDocument.party == DocumentParty.IMPORTER,
         )
     )
     if document is None or document.current_version_id is None:
@@ -694,7 +696,11 @@ async def _current_documents(db: AsyncSession, request_id: uuid.UUID) -> list[di
     rows = await db.execute(
         select(TradeDocument, TradeDocumentVersion)
         .join(TradeDocumentVersion, TradeDocumentVersion.id == TradeDocument.current_version_id)
-        .where(TradeDocument.import_request_id == request_id, TradeDocument.removed_at.is_(None))
+        .where(
+            TradeDocument.import_request_id == request_id,
+            TradeDocument.party == DocumentParty.IMPORTER,
+            TradeDocument.removed_at.is_(None),
+        )
         .order_by(TradeDocument.created_at)
     )
     return [

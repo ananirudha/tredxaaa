@@ -13,11 +13,14 @@ import { Badge, Icon, PageTitle } from "./ui";
 import { ShipmentTracking } from "./importer/ShipmentTracking";
 import { MessagesPage } from "./messages/MessagesPage";
 import { messagesApi } from "./messagesApi";
-type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Verification Status" | "BuyerRequests"
+import { ExporterOverviewPage, ExporterProducts, FindImporters, ProductBrowser, TradeRequests } from "./exporter/ExporterWorkspace";
+import { ExporterDocuments } from "./exporter/ExporterDocuments";
+import { ShareDocuments } from "./exporter/ShareDocuments";
+type Page = "Overview" | "Marketplace" | "Agents" | "Orders" | "Documents" | "Clearance" | "Shipments" | "Messages" | "Notifications" | "Compliance" | "Settings" | "Business Verification" | "Renewal" | "Verification Status" | "BuyerRequests" | "Products" | "TradeRequests"
   | "AdminOverview" | "AdminUsers" | "AdminVerification" | "AdminTrades" | "AdminReports" | "AdminAI" | "AdminAudit" | "AdminConfig";
 /** Optional record to open on the page being navigated to (from notifications and cross-links). */
 type Focus = { id?: string; requestId?: string; action?: string };
-const PAGES: Page[] = ["Overview", "Marketplace", "Agents", "Orders", "Documents", "Clearance", "Shipments", "Messages", "Notifications", "Compliance", "Settings", "Business Verification", "Renewal", "Verification Status", "BuyerRequests", "AdminOverview", "AdminUsers", "AdminVerification", "AdminTrades", "AdminReports", "AdminAI", "AdminAudit", "AdminConfig"];
+const PAGES: Page[] = ["Overview", "Marketplace", "Agents", "Orders", "Documents", "Clearance", "Shipments", "Messages", "Notifications", "Compliance", "Settings", "Business Verification", "Renewal", "Verification Status", "BuyerRequests", "Products", "TradeRequests", "AdminOverview", "AdminUsers", "AdminVerification", "AdminTrades", "AdminReports", "AdminAI", "AdminAudit", "AdminConfig"];
 function pageFromLink(page: string | undefined): Page {
   if (page === "Dashboard") return "Overview";
   if (page === "Registration") return "Business Verification";
@@ -90,7 +93,7 @@ function PasswordField({ label, value, onChange, placeholder, autoComplete, minL
 const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]> = {
   Importer: [
     { label: "Overview", page: "Overview", icon: "grid" }, { label: "Find Exporters", page: "Marketplace", icon: "search" },
-    { label: "Import Requests", page: "Orders", icon: "file" }, { label: "Orders", page: "Orders", icon: "box" },
+    { label: "Import Requests", page: "Orders", icon: "file" }, { label: "Orders", page: "TradeRequests", icon: "box" },
     { label: "Document Center", page: "Documents", icon: "file" }, { label: "Find C&F Agents", page: "Agents", icon: "users" },
     { label: "Shipment Tracking", page: "Shipments", icon: "truck" }, { label: "Messages", page: "Messages", icon: "chat" },
     { label: "Compliance AI", page: "Compliance", icon: "shield" },
@@ -98,9 +101,9 @@ const roleNavigation: Record<Role, { label: string; page: Page; icon: string }[]
     { label: "Annual Renewal", page: "Renewal", icon: "file" },
   ],
   Exporter: [
-    { label: "Overview", page: "Overview", icon: "grid" }, { label: "My Products", page: "Orders", icon: "box" },
+    { label: "Overview", page: "Overview", icon: "grid" }, { label: "My Products", page: "Products", icon: "box" },
     { label: "Find Importers", page: "Marketplace", icon: "search" }, { label: "Buyer Requests", page: "BuyerRequests", icon: "file" },
-    { label: "Quotations", page: "Orders", icon: "file" }, { label: "Document Center", page: "Documents", icon: "file" },
+    { label: "Quotations", page: "TradeRequests", icon: "file" }, { label: "Document Center", page: "Documents", icon: "file" },
     { label: "Find C&F Agents", page: "Agents", icon: "users" }, { label: "C&F Coordination", page: "Clearance", icon: "shield" },
     { label: "Shipment Tracking", page: "Shipments", icon: "truck" },
     { label: "Messages", page: "Messages", icon: "chat" },
@@ -183,8 +186,9 @@ function Sidebar({ role, page, setPage, open, close, onLogout, onViewAs, unread 
 function Overview({ role, userName, go, verificationPending }: { role: Role; userName: string; go: (p: Page, focus?: Focus) => void; verificationPending?: boolean }) {
   const [showRequest, setShowRequest] = useState(false);
   if (role === "Importer") return <ImporterOverview go={go} verificationPending={verificationPending}/>;
+  if (role === "Exporter") return <ExporterOverviewPage go={(next, focus) => go(pageFromLink(next), focus)} verificationPending={verificationPending}/>;
   return <>
-    <PageTitle title="Greetings!" sub={`Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{role === "Exporter" ? "Add product" : role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
+    <PageTitle title="Greetings!" sub={`Here’s a summary of your ${role.toLowerCase()} workspace today.`} action={<button className="primary" onClick={() => setShowRequest(true)}><Icon name="plus" size={17}/>{role === "C&F Agent" ? "New assignment" : "Invite user"}</button>}/>
     {verificationPending && <section className="dashboard-verification-notice" role="status"><div><strong>Your business application is under verification</strong><p>Registration and payment are complete. Our team is reviewing your application and may take up to 24 hours.</p></div><span>24-hour review</span></section>}
     <section className="stats-grid">
       {statsByRole[role].map(([label, value, note, icon], i) => <article className="stat-card" key={label}><div className={`stat-icon c${i}`}><Icon name={icon}/></div><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div></article>)}
@@ -462,6 +466,9 @@ const NOTIFICATION_TONES: Record<string, [string, string]> = {
   agent_suspended: ["red", "alert"], verification_completed: ["blue", "file"], verification_failed: ["red", "alert"], human_review_update: ["blue", "file"],
   boe_finalized: ["green", "file"], clearance_update: ["blue", "shield"], assignment_completed: ["green", "check"], exporter_link_requested: ["purple", "file"],
   exporter_link_answered: ["blue", "file"], complaint_update: ["amber", "alert"], trade_flag: ["amber", "alert"], licence_expiring: ["amber", "alert"],
+  trade_request_received: ["purple", "file"], trade_request_answered: ["blue", "file"], trade_request_update: ["blue", "file"], order_confirmed: ["green", "box"],
+  document_shared: ["blue", "file"], document_share_revoked: ["slate", "file"], ai_check_completed: ["green", "sparkle"], renewal_submitted: ["blue", "shield"],
+  renewal_reminder: ["amber", "alert"], renewal_decision: ["green", "shield"], reverification_requested: ["amber", "shield"],
 };
 
 function Notifications({ go, onUnread }: { go: (p: Page, focus?: Focus) => void; onUnread: (count: number) => void }) {
@@ -991,6 +998,9 @@ export default function App() {
   const photo = auth.photo;
   const pendingVerification = user.verification_status === "PENDING_VERIFICATION";
   const verificationLocked = pendingVerification && !isDeveloper && role !== "Administrator";
+  const goLink = (next: string, nextFocus?: Focus) => setPage(pageFromLink(next), nextFocus);
+  // Notifications link a Document Center by `id`; in-app links use `requestId`.
+  const documentRequest = role === "Importer" || role === "Exporter" ? focus.requestId ?? focus.id : focus.requestId;
   return <div className={`app-shell${verificationLocked ? " verification-lock-active" : ""}`}>
     {verificationLocked && <div className="verification-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="verification-lock-title">
       <div className="verification-lock-dialog">
@@ -1015,10 +1025,14 @@ export default function App() {
     {menu && <div className="mobile-overlay" onClick={() => setMenu(false)}/>}
     <div className="main-shell"><Header unread={unread} role={role} userName={userName} photo={photo} onMenu={() => setMenu(true)} onNavigate={(next) => setPage(next)}/><main>
       {page === "Overview" && role !== "Administrator" && <Overview role={role} userName={userName} go={setPage} verificationPending={pendingVerification && !isDeveloper}/>}
-      {page === "Marketplace" && <Marketplace role={role} go={setPage}/>}
+      {page === "Marketplace" && (role === "Exporter"
+        ? <FindImporters key={focus.id ?? "importers"} go={goLink} focusId={focus.id} focusAction={focus.action}/>
+        : role === "Importer" ? <ProductBrowser go={goLink}/>
+        : <Marketplace role={role} go={setPage}/>)}
       {page === "Agents" && <Agents go={setPage} isImporter={role === "Importer"} canMessage={role === "Importer" || role === "Exporter"} requestId={focus.requestId}/>}
       {page === "Documents" && (role === "Importer"
-        ? <DocumentVerification key={focus.requestId ?? "documents"} initialRequestId={focus.requestId} onFindAgent={(importRequestId, hasAgent) => setPage(hasAgent ? "Clearance" : "Agents", { requestId: importRequestId })}/>
+        ? <><DocumentVerification key={documentRequest ?? "documents"} initialRequestId={documentRequest} onFindAgent={(importRequestId, hasAgent) => setPage(hasAgent ? "Clearance" : "Agents", { requestId: importRequestId })}/><ShareDocuments/></>
+        : role === "Exporter" ? <ExporterDocuments key={documentRequest ?? "exporter-documents"} initialRequestId={documentRequest} go={goLink}/>
         : role === "C&F Agent" ? <CfWorkspace key={focus.id ?? "documents"} initialStep={1} initialAssignmentId={focus.id}/>
         : <Documents/>)}
       {page === "Shipments" && <ShipmentTracking key={focus.id ?? "shipments"} role={role} focusId={focus.id} go={setPage}/>}
@@ -1030,6 +1044,8 @@ export default function App() {
       {page === "Messages" && <MessagesPage role={role} focusId={focus.id} go={setPage}/>}
       {page === "Notifications" && <Notifications go={setPage} onUnread={setUnread}/>}
       {page === "BuyerRequests" && <BuyerRequests go={setPage}/>}
+      {page === "Products" && <ExporterProducts key={focus.action ?? "products"} startNew={focus.action === "new"}/>}
+      {page === "TradeRequests" && <TradeRequests key={`${role}-${focus.id ?? ""}`} side={role === "Importer" ? "importer" : "exporter"} go={goLink} focusId={focus.id}/>}
       {page === "Compliance" && <Compliance/>}
       {page === "Orders" && <Orders role={role} go={setPage}/>}
       {page === "Settings" && <ProfileSettings/>}
@@ -1037,7 +1053,7 @@ export default function App() {
       {page === "Renewal" && <RenewalPage/>}
       {(page === "AdminOverview" || (page === "Overview" && role === "Administrator")) && <AdminOverview go={(next, id) => setPage(next as Page, { id })}/>}
       {page === "AdminUsers" && <AdminUsers key={focus.id ?? "users"} go={(next, id) => setPage(next as Page, { id })} currentUserId={user.id} initialUserId={focus.id}/>}
-      {page === "AdminVerification" && <AdminVerification key={focus.id ?? "queue"} initialApplicationId={focus.id}/>}
+      {page === "AdminVerification" && <AdminVerification key={focus.id ?? focus.action ?? "queue"} initialApplicationId={focus.id} initialSubmissionId={focus.action?.startsWith("submission:") ? focus.action.slice("submission:".length) : undefined}/>}
       {page === "AdminTrades" && <AdminTrades key={focus.id ?? "trades"} initialTradeId={focus.id}/>}
       {page === "AdminReports" && <AdminReports/>}
       {page === "AdminAI" && <AdminAI/>}

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { AccountStatus, AdminUser, Role, VerificationState } from "../api";
 import { adminApi, APPLICATION_LABELS, type UserQuery } from "./adminApi";
+import { ReverificationDialog } from "./AdminRenewals";
 import { AdminHead, AdminOnly, Drawer, KeyValues, Pager, ReasonDialog, StatusPill, errorOf, formatDateTime, humanize, useAdminLoad } from "./shared";
 
 type Action = { kind: "suspend" | "reactivate" | "deactivate" | "reject"; user: AdminUser };
@@ -82,13 +83,18 @@ export function AdminUsers({ go, currentUserId, initialUserId }: { go: (page: st
 function UserDrawer({ id, go, onClose, onAction, currentUserId }: { id: string; go: (page: string, id?: string) => void; onClose: () => void; onAction: (kind: Action["kind"], user: AdminUser) => void; currentUserId: string }) {
   const { data, error } = useAdminLoad(() => adminApi.user(id), [id]);
   const [approveError, setApproveError] = useState("");
+  const [reverify, setReverify] = useState(false);
+  const [notice, setNotice] = useState("");
   const user = data?.user;
   const staff = user?.role === "Administrator" || user?.role === "Developer";
   return <Drawer title={user ? user.company || user.name : "User"} kicker="USER RECORD" onClose={onClose}>
     {(error || approveError) && <div className="verification-alert" role="alert">{error || approveError}</div>}
+    {notice && <p className="profile-saved" role="status">{notice}</p>}
+    {reverify && user && <ReverificationDialog userId={user.id} company={user.company || user.name} onClose={() => setReverify(false)} onDone={(message) => { setReverify(false); setNotice(message); }}/>}
     {!data ? <p className="cf-muted">Loading…</p> : user && <>
       <div className="admin-actions">
         {user.application_id && <button className="secondary" onClick={() => go("AdminVerification", user.application_id ?? undefined)}>Open application</button>}
+        {!staff && user.application_status === "APPROVED" && <button className="secondary" onClick={() => setReverify(true)}>Request re-verification</button>}
         {user.application_status === "SUBMITTED" && <button className="primary" onClick={() => void adminApi.approve(user.id).then(onClose).catch((approveFailure: unknown) => setApproveError(errorOf(approveFailure)))}>Approve</button>}
         {!staff && user.id !== currentUserId && user.account_status === "ACTIVE" && <button className="secondary" onClick={() => onAction("suspend", user)}>Suspend</button>}
         {!staff && user.id !== currentUserId && user.account_status !== "ACTIVE" && <button className="secondary" onClick={() => onAction("reactivate", user)}>Reactivate</button>}

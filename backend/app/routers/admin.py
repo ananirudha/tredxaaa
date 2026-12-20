@@ -38,6 +38,12 @@ from app.schemas.admin import (
 )
 from app.schemas.application import AdminApplicationOut, parse_document_kind
 from app.schemas.common import role_display
+from app.schemas.exporter import (
+    AdminSubmissionOut,
+    AdminSubmissionPage,
+    ReverificationIn,
+    SubmissionDecisionIn,
+)
 from app.schemas.trade import ComplaintOut, ReviewOut
 from app.schemas.user import AdminUserOut, AdminUserPage, RejectIn
 from app.services import (
@@ -50,6 +56,7 @@ from app.services import (
     assignment_service,
     audit_service,
     feedback_service,
+    renewal_service,
     settings_service,
 )
 from app.services.ai import client as ai_client
@@ -450,3 +457,80 @@ async def system(_: Administrator) -> SystemOut:
         ],
         two_factor="Not enabled. Recommended for staff accounts before launch.",
     )
+
+
+# ---- business document renewals and re-verification ---------------------------------------
+
+
+@router.get("/renewals", response_model=AdminSubmissionPage)
+async def renewals(
+    _: Administrator,
+    db: DbSession,
+    status: str | None = None,
+    purpose: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    size: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> AdminSubmissionPage:
+    return await renewal_service.admin_queue(db, status, purpose, page, size)
+
+
+@router.get("/renewals/{submission_id}", response_model=AdminSubmissionOut)
+async def renewal(submission_id: uuid.UUID, _: Administrator, db: DbSession) -> AdminSubmissionOut:
+    submission = await renewal_service.admin_get(db, submission_id)
+    return (await renewal_service.admin_out(db, [submission]))[0]
+
+
+@router.get("/renewals/{submission_id}/file", response_class=Response)
+async def renewal_file(
+    submission_id: uuid.UUID, admin: Administrator, db: DbSession, client: Client
+) -> Response:
+    data, submission = await renewal_service.admin_file(db, admin, submission_id, client.ip)
+    return attachment(
+        data,
+        submission.content_type or "application/octet-stream",
+        submission.original_filename or "document",
+    )
+
+
+@router.post("/renewals/{submission_id}/start-review", response_model=AdminSubmissionOut)
+async def renewal_start_review(
+    submission_id: uuid.UUID, admin: Administrator, db: DbSession, client: Client
+) -> AdminSubmissionOut:
+    submission = await renewal_service.start_review(db, admin, submission_id, client.ip)
+    return (await renewal_service.admin_out(db, [submission]))[0]
+
+
+@router.post("/renewals/{submission_id}/approve", response_model=AdminSubmissionOut)
+async def renewal_approve(
+    submission_id: uuid.UUID,
+    data: SubmissionDecisionIn,
+    admin: Administrator,
+    db: DbSession,
+    client: Client,
+) -> AdminSubmissionOut:
+    submission = await renewal_service.decide(db, admin, submission_id, True, data.note, client.ip)
+    return (await renewal_service.admin_out(db, [submission]))[0]
+
+
+@router.post("/renewals/{submission_id}/reject", response_model=AdminSubmissionOut)
+async def renewal_reject(
+    submission_id: uuid.UUID,
+    data: SubmissionDecisionIn,
+    admin: Administrator,
+    db: DbSession,
+    client: Client,
+) -> AdminSubmissionOut:
+    submission = await renewal_service.decide(db, admin, submission_id, False, data.note, client.ip)
+    return (await renewal_service.admin_out(db, [submission]))[0]
+
+
+@router.post("/users/{user_id}/reverification", response_model=AdminSubmissionOut)
+async def request_reverification(
+    user_id: uuid.UUID,
+    data: ReverificationIn,
+    admin: Administrator,
+    db: DbSession,
+    client: Client,
+) -> AdminSubmissionOut:
+    submission = await renewal_service.request_reverification(db, admin, user_id, data, client.ip)
+    return (await renewal_service.admin_out(db, [submission]))[0]

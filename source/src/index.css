@@ -530,3 +530,6 @@ button { cursor: pointer; }
 .share-document-list{display:flex;flex-direction:column;gap:6px;margin:12px 0;max-height:320px;overflow:auto}
 .share-document-list label{display:flex;gap:9px;align-items:center;border:1px solid var(--border);border-radius:6px;padding:9px}
 .share-document-list span{display:flex;flex-direction:column}.share-document-list strong{font-size:10px}.share-document-list small{font-size:8px;color:#7c909d}
+
+/* Toast shown after a confirmed server action (e.g. "Document Shared Successfully"). */
+.tx-toast{position:fixed;right:24px;bottom:24px;z-index:1000;background:var(--teal);color:#fff;padding:12px 18px;border-radius:8px;font-size:12px;font-weight:600;box-shadow:0 8px 24px #0f2a3a33}

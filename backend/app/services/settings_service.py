@@ -15,7 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.core.errors import AppError
 from app.core.security import now_utc
-from app.models import DocumentKind, PlatformSetting, Role, TradeDocumentType, User
+from app.models import (
+    IMPORTER_DOCUMENT_TYPES,
+    DocumentKind,
+    PlatformSetting,
+    Role,
+    TradeDocumentType,
+    User,
+)
 from app.services import audit_service
 
 BUSINESS_ROLES = (Role.IMPORTER, Role.EXPORTER, Role.CNF_AGENT)
@@ -65,13 +72,26 @@ def _registration_documents(value: Any) -> dict[str, list[str]]:
 def _trade_documents(value: Any) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(k, str) for k in value):
         raise ValueError("Give a list of document types.")
-    valid = [t.value for t in TradeDocumentType if t is not TradeDocumentType.OTHER]
+    valid = [t.value for t in IMPORTER_DOCUMENT_TYPES if t is not TradeDocumentType.OTHER]
     unknown = sorted(set(value) - set(valid))
     if unknown:
         raise ValueError(f"Unknown or optional-only document type: {', '.join(unknown)}.")
     if not value:
         raise ValueError("At least one document type must be required.")
     return sorted(set(value), key=valid.index)
+
+
+def _reminder_days(value: Any) -> list[int]:
+    if not isinstance(value, list) or not value:
+        raise ValueError("Give a list of days, for example [60, 30, 7, 1].")
+    days = set()
+    for item in value:
+        if not isinstance(item, int) or isinstance(item, bool) or not 1 <= item <= 365:
+            raise ValueError("Each reminder must be a whole number of days from 1 to 365.")
+        days.add(item)
+    if len(days) > 10:
+        raise ValueError("Use at most 10 reminder intervals.")
+    return sorted(days, reverse=True)
 
 
 def _defaults_registration() -> dict[str, list[str]]:
@@ -108,9 +128,23 @@ SPECS: dict[str, Spec] = {
     "trade_required_documents": Spec(
         "Required shipment documents",
         "documents",
-        lambda: [t.value for t in TradeDocumentType if t is not TradeDocumentType.OTHER],
+        lambda: [t.value for t in IMPORTER_DOCUMENT_TYPES if t is not TradeDocumentType.OTHER],
         _trade_documents,
         "Documents an importer must upload before submitting an import request.",
+    ),
+    "renewal_fee_minor": Spec(
+        "Annual renewal fee (poisha)",
+        "fees",
+        lambda: 50_000,
+        _int_range(0, 100_000_000, "The renewal fee"),
+        "Charged when a business submits an annual document renewal. 50000 = ৳500.",
+    ),
+    "renewal_reminder_days": Spec(
+        "Renewal reminders (days before expiry)",
+        "workflow",
+        lambda: [60, 30, 7, 1],
+        _reminder_days,
+        "Businesses are reminded this many days before a registration document expires.",
     ),
     "review_sla_hours": Spec(
         "Verification review time (hours)",

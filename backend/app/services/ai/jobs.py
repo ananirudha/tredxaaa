@@ -39,12 +39,16 @@ from app.models import (
     Payment,
     PaymentStatus,
     TradeDocument,
+    TradeDocumentType,
     TradeDocumentVersion,
     User,
     VerificationResult,
+    VerificationRun,
+    VerificationRunStatus,
 )
+from app.models.enums import IMPORTER_DOCUMENT_TYPES, DocumentParty
 from app.schemas.common import TRADE_DOCUMENT_LABELS
-from app.services import audit_service, notification_service, settings_service
+from app.services import activity_service, audit_service, notification_service, settings_service
 from app.services.ai import client
 from app.services.ai.client import ServiceError, ServiceName, ServiceTimeout
 from app.services.trade_constants import BOE_FIELDS
@@ -371,6 +375,12 @@ async def _verification_fail(session: AsyncSession, job: AiJob) -> None:
         verification = await session.get(DocumentVerification, verification_id)
         if verification is not None and verification.status is VerificationResult.PROCESSING:
             verification.status = VerificationResult.FAILED
+    if "run_id" in job.payload:
+        run = await session.get(VerificationRun, uuid.UUID(job.payload["run_id"]))
+        if run is not None and run.status is VerificationRunStatus.PROCESSING:
+            run.status = VerificationRunStatus.FAILED
+            run.error_message = job.error_message or "The AI Check didn't finish."
+            run.finished_at = now_utc()
 
 
 async def _issue_context(
@@ -709,6 +719,8 @@ async def _local_verification(
     then runs the engine in a worker thread, outside any database transaction."""
     request_id = uuid.UUID(payload["import_request_id"])
     targets = {t["version_id"] for t in payload["targets"]}
+    if "context" in payload:  # an exporter AI Check: exactly the versions that take part
+        return await _run_engine(await _context_inputs(payload["context"]), set(payload["context"]))
     async with _session() as session:
         rows = list(
             (
@@ -720,6 +732,7 @@ async def _local_verification(
                     )
                     .where(
                         TradeDocument.import_request_id == request_id,
+                        TradeDocument.party == DocumentParty.IMPORTER,
                         TradeDocument.removed_at.is_(None),
                     )
                     .order_by(TradeDocument.created_at)
@@ -750,12 +763,63 @@ async def _local_verification(
             items.append(
                 local_engine.DocInput(
                     key=str(version.id),
-                    kind=document.document_type,
+                    kind=engine_kind(document.document_type),
                     filename=version.original_filename,
                     data=data,
                     content_type=version.content_type,
                 )
             )
+    return await _run_engine(items, targets)
+
+
+# Exporter document types the built-in checks read like a known type; anything else is kept
+# for a person to review rather than read with the wrong labels.
+_ENGINE_KIND = {
+    TradeDocumentType.LC_AMENDMENT: TradeDocumentType.LETTER_OF_CREDIT,
+    TradeDocumentType.LC_AMENDMENT_ADVICE: TradeDocumentType.LETTER_OF_CREDIT,
+    TradeDocumentType.EXPORT_LC_ADVICE: TradeDocumentType.LETTER_OF_CREDIT,
+}
+
+
+def engine_kind(kind: TradeDocumentType) -> TradeDocumentType:
+    if kind in IMPORTER_DOCUMENT_TYPES:
+        return kind
+    return _ENGINE_KIND.get(kind, TradeDocumentType.OTHER)
+
+
+async def _context_inputs(version_ids: list[str]) -> list[local_engine.DocInput]:
+    async with _session() as session:
+        rows = (
+            await session.execute(
+                select(TradeDocument, TradeDocumentVersion)
+                .join(TradeDocument, TradeDocument.id == TradeDocumentVersion.document_id)
+                .where(TradeDocumentVersion.id.in_([uuid.UUID(v) for v in version_ids]))
+                .order_by(TradeDocument.created_at)
+            )
+        ).all()
+        items = []
+        for document, version in rows:
+            try:
+                data = await read_file(version.storage_key)
+            except AppError:
+                raise ServiceError(
+                    "FILE_MISSING", f"The file {version.original_filename} is missing."
+                ) from None
+            items.append(
+                local_engine.DocInput(
+                    key=str(version.id),
+                    kind=engine_kind(document.document_type),
+                    filename=version.original_filename,
+                    data=data,
+                    content_type=version.content_type,
+                )
+            )
+    return items
+
+
+async def _run_engine(
+    items: list[local_engine.DocInput], targets: set[str]
+) -> dict[str, local_engine.DocResult]:
     timeout = get_settings().LOCAL_VERIFICATION_TIMEOUT_SECONDS
     try:
         with anyio.fail_after(timeout):
@@ -785,6 +849,80 @@ async def _store_local_results(
         verification.missing_documents = []
         verification.engine = local_engine.ENGINE_NAME
         verification.recorded_at = now_utc()
+    if "run_id" in payload:
+        await _finish_run(session, uuid.UUID(payload["run_id"]), results)
+
+
+_OTHER_NOTE = "Documents of type Other aren't checked automatically."
+
+
+async def _finish_run(
+    session: AsyncSession, run_id: uuid.UUID, results: dict[str, local_engine.DocResult]
+) -> None:
+    """Store every participating version's outcome on the run, then tell its owner."""
+    run = await session.get(VerificationRun, run_id, with_for_update=True)
+    if run is None or run.status is not VerificationRunStatus.PROCESSING:
+        return
+    stored: dict[str, Any] = {}
+    for item in run.items:
+        result = results.get(item["version_id"])
+        if result is None:
+            continue
+        notes = [
+            f"{item['label']} isn't read field by field automatically yet, so it needs a "
+            "person to review it."
+            if note == _OTHER_NOTE and item["type"] != TradeDocumentType.OTHER.value
+            else note
+            for note in result.notes
+        ]
+        stored[item["version_id"]] = {
+            "status": result.status.value,
+            "identified_document_type": result.identified_type,
+            "issues": result.issues,
+            "extracted_fields": result.extracted,
+            "notes": notes,
+        }
+    run.results = stored
+    run.status = VerificationRunStatus.COMPLETED
+    run.finished_at = now_utc()
+    request = await session.get(ImportRequest, run.import_request_id)
+    reference = request.reference if request else ""
+    discrepancies = sum(
+        1 for r in stored.values() if r["status"] == VerificationResult.ISSUES_FOUND.value
+    )
+    link = {"page": "Documents", "id": str(run.import_request_id), "action": f"run:{run.id}"}
+    if discrepancies:
+        title = "AI discrepancy detected"
+        body = (
+            f"The AI Check of order {reference} found discrepancies in {discrepancies} "
+            f"document{'s' if discrepancies != 1 else ''}."
+        )
+    else:
+        title = "AI verification completed"
+        body = f"The AI Check of {len(stored)} document(s) of order {reference} is complete."
+    await notification_service.notify(
+        session,
+        [run.owner_id],
+        "ai_check_completed",
+        title,
+        body,
+        link=link,
+        entity_type="verification_run",
+        entity_id=run.id,
+        event_key="finished",
+    )
+    activity_service.record(
+        session,
+        [run.owner_id],
+        "ai_discrepancy" if discrepancies else "ai_check_completed",
+        title,
+        body,
+        reference=reference,
+        status="Discrepancy found" if discrepancies else "Completed",
+        link=link,
+        entity_type="verification_run",
+        entity_id=run.id,
+    )
 
 
 async def _local_suggest(session: AsyncSession, job: AiJob) -> None:

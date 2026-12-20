@@ -166,11 +166,19 @@ class Payment(TimestampMixin, Base):
             "idempotency_key",
             name="uq_payments_application_id_idempotency_key",
         ),
+        Index(
+            "uq_payments_one_succeeded_per_submission",
+            "submission_id",
+            unique=True,
+            postgresql_where=text("status = 'SUCCEEDED'"),
+        ),
         CheckConstraint(
             "(purpose = 'REGISTRATION' AND application_id IS NOT NULL"
-            " AND human_review_request_id IS NULL)"
+            " AND human_review_request_id IS NULL AND submission_id IS NULL)"
             " OR (purpose = 'HUMAN_REVIEW' AND human_review_request_id IS NOT NULL"
-            " AND application_id IS NULL)",
+            " AND application_id IS NULL AND submission_id IS NULL)"
+            " OR (purpose = 'RENEWAL' AND submission_id IS NOT NULL"
+            " AND application_id IS NULL AND human_review_request_id IS NULL)",
             name="one_target",
         ),
     )
@@ -187,6 +195,9 @@ class Payment(TimestampMixin, Base):
     )
     human_review_request_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("human_review_requests.id", ondelete="RESTRICT"), index=True
+    )
+    submission_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("business_document_submissions.id", ondelete="RESTRICT"), index=True
     )
     payer_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True

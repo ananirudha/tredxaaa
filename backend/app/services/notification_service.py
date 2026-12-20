@@ -38,6 +38,7 @@ KINDS: dict[str, Kind] = {
     "ai_service_failing": Kind("AI service failing", "admin", True),
     "trade_flag": Kind("Trade needs attention", "admin", False),
     "licence_expiring": Kind("Licences expiring", "admin", False),
+    "renewal_submitted": Kind("Renewal or re-verification submitted", "admin", True),
     # business users
     "application_decision": Kind("Application decision", "user", False, configurable=False),
     "application_changes_requested": Kind(
@@ -57,6 +58,18 @@ KINDS: dict[str, Kind] = {
     "shipment_update": Kind("Shipment update", "user", False),
     "new_message": Kind("New message", "user", False),
     "agent_suspended": Kind("Your C&F agent's account was suspended", "user", True),
+    "trade_request_received": Kind("New trade request received", "user", True),
+    "trade_request_answered": Kind("Trade request accepted or rejected", "user", True),
+    "trade_request_update": Kind("Trade request withdrawn", "user", False),
+    "order_confirmed": Kind("New order confirmed", "user", True),
+    "document_shared": Kind("Document shared with you", "user", False),
+    "document_share_revoked": Kind("Document share revoked", "user", False),
+    "ai_check_completed": Kind("AI Check completed or discrepancy found", "user", False),
+    "renewal_reminder": Kind("Document renewal reminder", "user", True),
+    "renewal_decision": Kind("Renewal approved or rejected", "user", True),
+    "reverification_requested": Kind(
+        "Business re-verification requested", "user", True, configurable=False
+    ),
 }
 
 
