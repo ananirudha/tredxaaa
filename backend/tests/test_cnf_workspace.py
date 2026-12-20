@@ -19,11 +19,14 @@ from app.models import (
 )
 from tests.conftest import auth_headers, make_application, make_user
 from tests.trade_helpers import (
+    INVOICE_LINES,
+    PACKING_LINES,
     PDF,
     Parties,
     accepted_assignment,
     confirm_exporter,
     create_request,
+    make_pdf,
     setup_parties,
     upload,
 )
@@ -396,3 +399,68 @@ async def test_document_review_and_corrections(client: httpx.AsyncClient, db: As
             headers=p.agent_h,
         )
     ).status_code == 404
+
+
+async def test_built_in_bill_of_entry_draft_uses_shared_exporter_documents(
+    client: httpx.AsyncClient, db: AsyncSession
+) -> None:
+    """Without an external AI service the built-in drafter fills the Bill of Entry from the
+    importer's documents, the exporter documents shared with the agent and the order record;
+    unknown fields stay pending and disagreeing documents are flagged."""
+    p = await setup_parties(client, db)
+    request_id, assignment_id = await _order_with_agent(client, p)
+    invoice = await upload(
+        client, p.importer_h, request_id, "Commercial Invoice", make_pdf(INVOICE_LINES)
+    )
+    assert invoice.status_code == 200, invoice.text
+    packing = await _exporter_upload(
+        client,
+        p,
+        request_id,
+        "Packing List",
+        make_pdf([line.replace("20 MT", "18 MT") for line in PACKING_LINES]),
+    )
+    draft_url = f"/api/assignments/{assignment_id}/bill-of-entry"
+
+    async def generate() -> dict[str, Any]:
+        queued = await client.post(f"{draft_url}/ai-draft", headers=p.agent_h)
+        assert queued.status_code in (200, 201, 202), queued.text
+        drafts = (await client.get(draft_url, headers=p.agent_h)).json()
+        latest: dict[str, Any] = max(drafts, key=lambda d: d["version"])
+        return latest
+
+    # Not shared yet: only the importer's invoice is used.
+    first = await generate()
+    assert first["kind"] == "AI_DRAFT"
+    assert {d["party"] for d in first["based_on"]} == {"IMPORTER"}
+    fields = {f["key"]: f for f in first["fields"]}
+    assert fields["invoiceNumber"]["value"] == "CI-2026-0457"
+    assert fields["invoiceNumber"]["sourceDocument"] == "Commercial Invoice"
+    assert fields["currency"]["value"] == "USD"
+    assert fields["customsOffice"]["sourceDocument"] == "Order record"
+    assert fields["packages"]["value"] == ""  # nothing shows it: pending, not invented
+    pending = {m["field"] for m in first["missing_information"]}
+    assert {"Number and kind of packages", "Incoterms"} <= pending
+
+    shared = await client.post(
+        f"/api/documents/{packing['id']}/share",
+        json={"recipient_id": str(p.agent.id)},
+        headers=p.exporter_h,
+    )
+    assert shared.status_code == 201, shared.text
+    second = await generate()
+    assert [d["fileName"] for d in second["based_on"] if d["party"] == "EXPORTER"] == ["doc.pdf"]
+    fields = {f["key"]: f for f in second["fields"]}
+    assert fields["packages"]["value"] == "400"
+    assert fields["packages"]["sourceDocument"] == "Packing List (exporter)"
+    assert fields["netWeight"]["value"]
+    flagged = {i["field"] for i in second["inconsistencies"]}
+    assert "Quantity and unit" in flagged  # invoice 20 MT vs packing list 18 MT
+
+    # A revoked share is no longer used.
+    revoked = await client.patch(
+        f"/api/documents/shared/{shared.json()['id']}/revoke", headers=p.exporter_h
+    )
+    assert revoked.status_code in (200, 204), revoked.text
+    third = await generate()
+    assert {d["party"] for d in third["based_on"]} == {"IMPORTER"}

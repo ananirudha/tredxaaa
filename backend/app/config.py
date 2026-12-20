@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     HUMAN_CHECK_CURRENCY: str = "BDT"
     HUMAN_CHECK_MAX_FILES: int = 20
 
+    # Official carrier / Customs updates pushed by an authorized integrator to
+    # POST /api/integrations/official-updates, signed with HMAC-SHA256. Unset = endpoint off.
+    OFFICIAL_UPDATES_SECRET: SecretStr | None = None
+    OFFICIAL_UPDATES_SOURCE_NAME: str = "Official carrier / Customs feed"
+    OFFICIAL_UPDATES_MAX_SKEW_SECONDS: int = 300
+
     # External AI services, called only by the server. Keys never reach the browser.
     DOCUMENT_VERIFICATION_URL: str | None = None
     DOCUMENT_VERIFICATION_API_KEY: SecretStr | None = None
@@ -177,6 +183,15 @@ class Settings(BaseSettings):
         value = value.strip().rstrip("/")
         if not value.startswith(("https://", "http://")):
             raise ValueError("must be an http(s) URL")
+        return value
+
+    @field_validator("OFFICIAL_UPDATES_SECRET")
+    @classmethod
+    def _official_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value().strip():
+            return None
+        if len(value.get_secret_value().encode()) < 32:
+            raise ValueError("must be at least 32 bytes")
         return value
 
     @property
