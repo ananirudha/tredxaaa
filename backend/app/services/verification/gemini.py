@@ -158,37 +158,77 @@ def _to_found(kind: T, raw: list[dict[str, Any]]) -> dict[str, F.Found]:
     return found
 
 
-def _generate(data: bytes, content_type: str, prompt: str, schema: dict[str, Any]) -> str:
-    from google.genai import errors, types
+# Models whose free quota ran out, and until when (time.monotonic()) they are skipped.
+_exhausted: dict[str, float] = {}
+EXHAUSTED_SECONDS = 60
+
+
+def models() -> list[str]:
+    """The main model first, then the backup used when the main one's quota runs out."""
+    settings = get_settings()
+    names = [settings.GEMINI_MODEL, (settings.GEMINI_FALLBACK_MODEL or "").strip()]
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def _call(
+    client: Any, model: str, data: bytes, content_type: str, prompt: str, schema: dict[str, Any]
+) -> str:
+    from google.genai import types
+
+    response = client.models.generate_content(
+        model=model,
+        contents=[types.Part.from_bytes(data=data, mime_type=content_type), prompt],
+        config=types.GenerateContentConfig(
+            temperature=0,
+            response_mime_type="application/json",
+            response_json_schema=schema,
+        ),
+    )
+    return str(response.text or "")
+
+
+def _generate(
+    data: bytes, content_type: str, prompt: str, schema: dict[str, Any]
+) -> tuple[str, str]:
+    """Returns (answer, model used). When a model's quota runs out the next one is tried at
+    once; only the last one waits and retries."""
+    from google.genai import errors
 
     settings = get_settings()
     assert settings.GEMINI_API_KEY is not None  # noqa: S101 - checked by enabled()
     client = _client(settings.GEMINI_API_KEY.get_secret_value(), settings.GEMINI_TIMEOUT_SECONDS)
-    attempts = 1 + max(0, settings.GEMINI_MAX_RETRIES)
-    for attempt in range(attempts):
-        try:
-            response = client.models.generate_content(
-                model=settings.GEMINI_MODEL,
-                contents=[types.Part.from_bytes(data=data, mime_type=content_type), prompt],
-                config=types.GenerateContentConfig(
-                    temperature=0,
-                    response_mime_type="application/json",
-                    response_json_schema=schema,
-                ),
-            )
-            return str(response.text or "")
-        except errors.APIError as exc:
-            if exc.code in RETRY_STATUS and attempt + 1 < attempts:
-                wait = 5 * 2**attempt  # 5 s, 10 s, 20 s: free-tier limits are per minute
-                log.warning("gemini_retry", status=exc.code, wait_seconds=wait)
-                time.sleep(wait)
-                continue
-            if exc.code == 429:
-                raise GeminiError("the free Gemini quota is used up for now") from exc
-            raise GeminiError(f"Gemini answered with error {exc.code}") from exc
-        except Exception as exc:  # network errors, timeouts
-            raise GeminiError("Gemini couldn't be reached") from exc
-    raise GeminiError("Gemini didn't answer")  # pragma: no cover - loop always returns/raises
+    names = models()
+    now = time.monotonic()
+    # Skip models that just ran out, unless every model did.
+    available = [n for n in names if _exhausted.get(n, 0) <= now] or names[-1:]
+    last_error: GeminiError | None = None
+    for index, model in enumerate(available):
+        is_last = index == len(available) - 1
+        attempts = 1 + max(0, settings.GEMINI_MAX_RETRIES)
+        for attempt in range(attempts):
+            try:
+                text = _call(client, model, data, content_type, prompt, schema)
+                _exhausted.pop(model, None)
+                return text, model
+            except errors.APIError as exc:
+                if exc.code == 429 and not is_last:
+                    _exhausted[model] = time.monotonic() + EXHAUSTED_SECONDS
+                    log.warning("gemini_switch_model", model=model, to=available[index + 1])
+                    break  # straight to the backup model
+                if exc.code in RETRY_STATUS and attempt + 1 < attempts:
+                    wait = 5 * 2**attempt  # 5 s, 10 s, 20 s: free-tier limits are per minute
+                    log.warning("gemini_retry", model=model, status=exc.code, wait_seconds=wait)
+                    time.sleep(wait)
+                    continue
+                if exc.code == 429:
+                    _exhausted[model] = time.monotonic() + EXHAUSTED_SECONDS
+                    last_error = GeminiError("the free Gemini quota is used up for now")
+                else:
+                    last_error = GeminiError(f"Gemini answered with error {exc.code}")
+                break
+            except Exception as exc:  # network errors, timeouts
+                raise GeminiError("Gemini couldn't be reached") from exc
+    raise last_error or GeminiError("Gemini didn't answer")
 
 
 def read_document(data: bytes, content_type: str, kind: T) -> GeminiRead:
@@ -196,7 +236,7 @@ def read_document(data: bytes, content_type: str, kind: T) -> GeminiRead:
     if content_type not in SUPPORTED_TYPES:
         raise GeminiError(f"Gemini can't read {content_type} files")
     keys, _ = F.FIELDS[kind]
-    text = _generate(data, content_type, _prompt(kind, keys), _schema(keys))
+    text, model = _generate(data, content_type, _prompt(kind, keys), _schema(keys))
     try:
         body = json.loads(text)
         label = body["document_type"]
@@ -208,5 +248,5 @@ def read_document(data: bytes, content_type: str, kind: T) -> GeminiRead:
     return GeminiRead(
         identified=_TYPE_BY_LABEL.get(label),
         fields=_to_found(kind, [i for i in raw if isinstance(i, dict)]),
-        model=get_settings().GEMINI_MODEL,
+        model=model,
     )

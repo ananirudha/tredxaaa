@@ -7,7 +7,10 @@ from datetime import date
 from typing import Any
 
 import pytest
+from google.genai import errors
+from pydantic import SecretStr
 
+from app.config import get_settings
 from app.models import VerificationResult
 from app.services.verification import engine, gemini
 from app.services.verification import fields as F
@@ -28,17 +31,24 @@ def _answer(document_type: str, fields: dict[str, str]) -> str:
 
 @pytest.fixture
 def fake_gemini(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Answers per content type; an Exception value is raised instead."""
-    answers: dict[str, Any] = {}
+    """Answers per content type (or per "model:content type"); an Exception value is raised
+    instead. Calls are recorded under "calls"."""
+    answers: dict[str, Any] = {"calls": []}
 
-    def generate(data: bytes, content_type: str, prompt: str, schema: dict[str, Any]) -> str:
-        answer = answers[content_type]
+    def call(
+        client: Any, model: str, data: bytes, content_type: str, prompt: str, schema: Any
+    ) -> str:
+        answers["calls"].append(model)
+        answer = answers.get(f"{model}:{content_type}", answers.get(content_type))
         if isinstance(answer, Exception):
             raise answer
         return str(answer)
 
-    monkeypatch.setattr(gemini, "enabled", lambda: True)
-    monkeypatch.setattr(gemini, "_generate", generate)
+    monkeypatch.setattr(get_settings(), "GEMINI_API_KEY", SecretStr("test-key"))
+    monkeypatch.setattr(gemini, "_client", lambda *args: object())
+    monkeypatch.setattr(gemini, "_call", call)
+    monkeypatch.setattr(gemini.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(gemini, "_exhausted", {})
     return answers
 
 
@@ -94,12 +104,39 @@ def test_wrong_type_and_unreadable_values(fake_gemini: dict[str, Any]) -> None:
 
 
 def test_failure_falls_back_to_the_built_in_reader(fake_gemini: dict[str, Any]) -> None:
-    fake_gemini["application/pdf"] = gemini.GeminiError("the free Gemini quota is used up")
+    fake_gemini["application/pdf"] = RuntimeError("network down")
     item = engine.DocInput("ci", F.T.COMMERCIAL_INVOICE, "ci.pdf", INVOICE, "application/pdf")
     result = engine.verify([item], {"ci"}, date(2026, 12, 20))["ci"]
     assert result.extracted["amount"]["value"] == "USD 12,000.00"  # read from the PDF text
-    assert any("quota is used up" in n for n in result.notes)
+    assert any("couldn't be reached" in n for n in result.notes)
 
 
-def test_off_without_a_key() -> None:
+def test_off_without_a_key() -> None:  # runs without the fixture
     assert gemini.enabled() is False  # conftest clears GEMINI_API_KEY
+
+
+def _quota() -> errors.APIError:
+    return errors.ClientError(429, {"error": {"code": 429, "message": "quota"}})
+
+
+def test_switches_to_the_backup_model_when_the_quota_runs_out(
+    fake_gemini: dict[str, Any],
+) -> None:
+    main, backup = gemini.models()
+    fake_gemini[f"{main}:application/pdf"] = _quota()
+    fake_gemini["application/pdf"] = _answer(
+        "Commercial Invoice", {"doc_number": "CI-1", "amount": "USD 10.00"}
+    )
+    item = engine.DocInput("ci", F.T.COMMERCIAL_INVOICE, "ci.pdf", INVOICE, "application/pdf")
+    result = engine.verify([item, item], {"ci"}, date(2026, 12, 20))["ci"]
+    assert f"Fields read by Gemini AI ({backup})." in result.notes
+    # The second file skips the exhausted main model and goes straight to the backup.
+    assert fake_gemini["calls"] == [main, backup, backup]
+
+
+def test_both_models_out_of_quota_falls_back(fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["application/pdf"] = _quota()
+    item = engine.DocInput("ci", F.T.COMMERCIAL_INVOICE, "ci.pdf", INVOICE, "application/pdf")
+    result = engine.verify([item], {"ci"}, date(2026, 12, 20))["ci"]
+    assert any("quota is used up" in n for n in result.notes)
+    assert result.extracted["amount"]["value"] == "USD 12,000.00"  # built-in reader
