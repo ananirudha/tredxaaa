@@ -60,7 +60,7 @@ from app.schemas.shipment import (
     TimelineDocumentOut,
     TrackingSourceOut,
 )
-from app.services import audit_service, notification_service, trade_service
+from app.services import activity_service, audit_service, notification_service, trade_service
 from app.services.pdf_report import Report, render
 from app.services.tracking import get_tracking_provider
 
@@ -558,6 +558,20 @@ async def report_event(
         entity_id=shipment.id,
         event_key=str(event.id),
     )
+    if milestone in (ShipmentMilestone.DEPARTED, ShipmentMilestone.ARRIVED_AT_PORT):
+        departed = milestone is ShipmentMilestone.DEPARTED
+        activity_service.record(
+            db,
+            [acc.request.importer_id] + ([link.exporter_id] if link else []),
+            "shipment_dispatched" if departed else "shipment_arrived",
+            "Shipment dispatched" if departed else "Shipment arrived",
+            f"{acc.request.title}: {label.lower()} (reported by {company}).",
+            reference=acc.request.reference,
+            status="In transit" if departed else "Arrived",
+            link={"page": "Shipments", "id": str(acc.request.id)},
+            entity_type="shipment",
+            entity_id=shipment.id,
+        )
     return await detail(db, acc)
 
 

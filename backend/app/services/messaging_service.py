@@ -4,7 +4,10 @@ Conversations:
 - IMPORT_REQUEST: the importer and the exporter whose link is CONFIRMED (a confirmed link is
   permanent, so a later exporter can never read an earlier one's messages);
 - ASSIGNMENT: the importer and the C&F agent of an ACCEPTED or COMPLETED assignment;
-- DIRECT: two verified businesses, one per unordered pair.
+- DIRECT: two verified businesses, one per unordered pair;
+- TRADE_REQUEST: the exporter and importer of a trade request, for negotiating before an
+  order exists. When the request is accepted the same row becomes the order's IMPORT_REQUEST
+  conversation, so the whole negotiation stays with the order and nothing is duplicated.
 Only participants can read a conversation; anyone else, administrators included, gets 404.
 Creation is race-safe: the database's unique keys decide, and every caller gets the same row.
 
@@ -43,9 +46,11 @@ from app.models import (
     Role,
     TradeDocument,
     TradeDocumentVersion,
+    TradeRequest,
+    TradeRequestStatus,
     User,
 )
-from app.models.enums import SELF_REGISTER_ROLES
+from app.models.enums import SELF_REGISTER_ROLES, DocumentParty
 from app.schemas.common import (
     CONVERSATION_KIND_LABELS,
     PORT_LABELS,
@@ -59,6 +64,7 @@ from app.schemas.messaging import (
     ConversationOut,
     LastMessageOut,
     LinkedRequestOut,
+    LinkedTradeRequestOut,
     MessageIn,
     MessagePage,
     ParticipantOut,
@@ -97,6 +103,7 @@ class Target:
     assignment_id: uuid.UUID | None
     direct_key: str | None
     members: list[User]
+    trade_request_id: uuid.UUID | None = None
 
 
 async def _request_target(db: AsyncSession, user: User, request_id: uuid.UUID) -> Target:
@@ -157,6 +164,27 @@ async def _direct_target(db: AsyncSession, user: User, other_id: uuid.UUID) -> T
     return Target(ConversationKind.DIRECT, None, None, f"{low}:{high}", [user, other])
 
 
+TRADE_REQUEST_STATUS_LABELS = {
+    TradeRequestStatus.PENDING: "Awaiting importer decision",
+    TradeRequestStatus.ACCEPTED: "Accepted",
+    TradeRequestStatus.REJECTED: "Rejected",
+    TradeRequestStatus.CANCELLED: "Cancelled",
+}
+
+
+async def _trade_target(db: AsyncSession, user: User, trade_request_id: uuid.UUID) -> Target:
+    trade = await db.get(TradeRequest, trade_request_id)
+    if trade is None or user.id not in (trade.exporter_id, trade.importer_id):
+        raise _not_found("Trade request")
+    if trade.import_request_id is not None:  # accepted: the order's conversation
+        return await _request_target(db, user, trade.import_request_id)
+    importer = await db.get(User, trade.importer_id)
+    exporter = await db.get(User, trade.exporter_id)
+    if importer is None or exporter is None:  # pragma: no cover - RESTRICT foreign keys
+        raise _not_found("Trade request")
+    return Target(ConversationKind.TRADE_REQUEST, None, None, None, [importer, exporter], trade.id)
+
+
 async def _target(db: AsyncSession, user: User, data: ConversationIn) -> Target:
     if data.kind == "IMPORT_REQUEST" and data.import_request_id:
         return await _request_target(db, user, data.import_request_id)
@@ -164,6 +192,8 @@ async def _target(db: AsyncSession, user: User, data: ConversationIn) -> Target:
         return await _assignment_target(db, user, data.assignment_id)
     if data.kind == "DIRECT" and data.user_id:
         return await _direct_target(db, user, data.user_id)
+    if data.kind == "TRADE_REQUEST" and data.trade_request_id:
+        return await _trade_target(db, user, data.trade_request_id)
     raise AppError(422, "VALIDATION_ERROR", "Choose who the conversation is with.")
 
 
@@ -174,6 +204,12 @@ async def _can_send(db: AsyncSession, conversation: Conversation, user: User) ->
             select(CnfAssignment.status).where(CnfAssignment.id == conversation.assignment_id)
         )
         return status in AGENT_ACCESS
+    if conversation.kind is ConversationKind.TRADE_REQUEST:
+        trade_status = await db.scalar(
+            select(TradeRequest.status).where(TradeRequest.id == conversation.trade_request_id)
+        )
+        if trade_status is not TradeRequestStatus.PENDING:
+            return False
     others = await db.scalars(
         select(User)
         .join(ConversationParticipant, ConversationParticipant.user_id == User.id)
@@ -200,6 +236,7 @@ async def open_conversation(
             import_request_id=target.import_request_id,
             assignment_id=target.assignment_id,
             direct_key=target.direct_key,
+            trade_request_id=target.trade_request_id,
             created_by=user.id,
             created_at=now_utc(),
         )
@@ -215,6 +252,8 @@ async def open_conversation(
         where = and_(
             Conversation.kind == target.kind, Conversation.assignment_id == target.assignment_id
         )
+    elif target.kind is ConversationKind.TRADE_REQUEST:
+        where = Conversation.trade_request_id == target.trade_request_id
     else:
         where = Conversation.direct_key == target.direct_key
     conversation = await db.scalar(select(Conversation).where(where).with_for_update())
@@ -339,8 +378,18 @@ async def conversations_out(
             else []
         )
     }
+    trade_ids = {c.trade_request_id for c in conversations if c.trade_request_id}
+    trades = {
+        t.id: t
+        for t in (
+            await db.scalars(select(TradeRequest).where(TradeRequest.id.in_(trade_ids)))
+            if trade_ids
+            else []
+        )
+    }
     out: list[ConversationOut] = []
     for c in conversations:
+        trade = trades.get(c.trade_request_id) if c.trade_request_id else None
         people = [
             ParticipantOut(
                 user_id=m.user_id,
@@ -386,6 +435,16 @@ async def conversations_out(
                         port_of_entry=PORT_LABELS[request.port_of_entry],
                     )
                     if request
+                    else None
+                ),
+                trade_request=(
+                    LinkedTradeRequestOut(
+                        id=trade.id,
+                        reference=trade.reference,
+                        status=trade.status.value,
+                        status_label=TRADE_REQUEST_STATUS_LABELS[trade.status],
+                    )
+                    if trade
                     else None
                 ),
                 assignment_id=c.assignment_id,
@@ -471,7 +530,43 @@ async def _still_party(db: AsyncSession, conversation: Conversation, user: User)
             )
         )
         return exporter == user.id
+    if conversation.kind is ConversationKind.TRADE_REQUEST:
+        trade = await db.get(TradeRequest, conversation.trade_request_id)
+        return trade is not None and user.id in (trade.exporter_id, trade.importer_id)
     return True
+
+
+async def move_to_order(
+    db: AsyncSession, trade: TradeRequest, request: ImportRequest
+) -> Conversation | None:
+    """On acceptance: the negotiation becomes the order's conversation (same row and
+    messages), with a system note marking the moment. None if they never wrote."""
+    conversation = await db.scalar(
+        select(Conversation)
+        .where(
+            Conversation.trade_request_id == trade.id,
+            Conversation.kind == ConversationKind.TRADE_REQUEST,
+        )
+        .with_for_update()
+    )
+    if conversation is None:
+        return None
+    conversation.kind = ConversationKind.IMPORT_REQUEST
+    conversation.import_request_id = request.id
+    now = now_utc()
+    db.add(
+        Message(
+            conversation_id=conversation.id,
+            sender_id=None,
+            kind=MessageKind.SYSTEM,
+            body=f"Trade request {trade.reference} was accepted. Order {request.reference} "
+            "was created and this conversation now belongs to it.",
+            created_at=now,
+        )
+    )
+    conversation.last_message_at = now
+    await db.flush()
+    return conversation
 
 
 async def referenceable_documents(
@@ -485,6 +580,7 @@ async def referenceable_documents(
         .join(TradeDocumentVersion, TradeDocumentVersion.id == TradeDocument.current_version_id)
         .where(
             TradeDocument.import_request_id == conversation.import_request_id,
+            TradeDocument.party == DocumentParty.IMPORTER,
             TradeDocument.removed_at.is_(None),
         )
         .order_by(TradeDocument.document_type, TradeDocument.created_at)

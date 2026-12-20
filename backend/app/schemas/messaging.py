@@ -11,10 +11,11 @@ from app.schemas.common import StrictModel
 
 
 class ConversationIn(StrictModel):
-    kind: Literal["DIRECT", "IMPORT_REQUEST", "ASSIGNMENT"]
+    kind: Literal["DIRECT", "IMPORT_REQUEST", "ASSIGNMENT", "TRADE_REQUEST"]
     import_request_id: uuid.UUID | None = None
     assignment_id: uuid.UUID | None = None
     user_id: uuid.UUID | None = None
+    trade_request_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _target(self) -> "ConversationIn":
@@ -22,6 +23,7 @@ class ConversationIn(StrictModel):
             "DIRECT": ("user_id", self.user_id),
             "IMPORT_REQUEST": ("import_request_id", self.import_request_id),
             "ASSIGNMENT": ("assignment_id", self.assignment_id),
+            "TRADE_REQUEST": ("trade_request_id", self.trade_request_id),
         }[self.kind]
         if needed[1] is None:
             raise ValueError(f"{needed[0]} is required for a {self.kind} conversation.")
@@ -61,6 +63,13 @@ class LinkedRequestOut(BaseModel):
     port_of_entry: str
 
 
+class LinkedTradeRequestOut(BaseModel):
+    id: uuid.UUID
+    reference: str
+    status: str
+    status_label: str
+
+
 class LastMessageOut(BaseModel):
     preview: str
     kind: str
@@ -80,6 +89,7 @@ class ConversationOut(BaseModel):
     last_message: LastMessageOut | None
     last_message_at: datetime | None
     import_request: LinkedRequestOut | None
+    trade_request: LinkedTradeRequestOut | None = None
     assignment_id: uuid.UUID | None
     can_send: bool
     can_reference_documents: bool

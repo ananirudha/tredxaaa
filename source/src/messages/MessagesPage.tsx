@@ -3,7 +3,7 @@ import { MAX_ATTACHMENT_BYTES, MAX_MESSAGE_LENGTH, messagesApi, type Attachment,
 import { downloadBlob, errorText, formatSize } from "../tradeApi";
 import { Badge, Icon, PageTitle } from "../ui";
 
-type MessagesPageTarget = "Documents" | "Clearance" | "BuyerRequests" | "Shipments";
+type MessagesPageTarget = "Documents" | "Clearance" | "BuyerRequests" | "Shipments" | "TradeRequests";
 type Go = (page: MessagesPageTarget, focus?: { id?: string; requestId?: string }) => void;
 
 const LIST_POLL_MS = 60_000;
@@ -71,7 +71,7 @@ export function MessagesPage({ role, focusId, go }: { role: string; focusId?: st
   const selected = conversations?.find((c) => c.id === selectedId);
   const visible = (conversations ?? []).filter((c) => {
     const q = search.trim().toLowerCase();
-    return !q || c.title.toLowerCase().includes(q) || (c.import_request?.reference ?? "").toLowerCase().includes(q) || (c.last_message?.preview ?? "").toLowerCase().includes(q);
+    return !q || c.title.toLowerCase().includes(q) || (c.import_request?.reference ?? "").toLowerCase().includes(q) || (c.trade_request?.reference ?? "").toLowerCase().includes(q) || (c.last_message?.preview ?? "").toLowerCase().includes(q);
   });
   const onChanged = useCallback((next: Conversation) => {
     setConversations((current) => {
@@ -91,7 +91,7 @@ export function MessagesPage({ role, focusId, go }: { role: string; focusId?: st
           : visible.length === 0 ? <p className="messages-empty">No conversations match “{search}”.</p>
           : visible.map((c) => <button className={c.id === selectedId ? "active" : ""} key={c.id} onClick={() => setSelectedId(c.id)}>
             <div className="avatar">{initials(c.title)}</div>
-            <div><strong>{c.title}</strong><p>{c.last_message ? (c.last_message.deleted ? "Message deleted" : `${c.last_message.is_mine ? "You: " : ""}${c.last_message.preview}`) : c.import_request ? `${c.kind_label} · ${c.import_request.reference}` : "No messages yet"}</p></div>
+            <div><strong>{c.title}</strong><p>{c.last_message ? (c.last_message.deleted ? "Message deleted" : `${c.last_message.is_mine ? "You: " : ""}${c.last_message.preview}`) : c.import_request ? `${c.kind_label} · ${c.import_request.reference}` : c.trade_request ? `${c.kind_label} · ${c.trade_request.reference}` : "No messages yet"}</p></div>
             <span>{listTime(c.last_message_at ?? c.created_at)}{c.unread_count > 0 && <em aria-label={`${c.unread_count} unread`}>{c.unread_count > 99 ? "99+" : c.unread_count}</em>}</span>
           </button>)}
       </aside>
@@ -219,7 +219,7 @@ function ChatWindow({ conversationId, summary, onChanged }: { conversationId: st
   return <section className="chat-window">
     <div className="chat-head">
       <div className="avatar">{initials(conversation?.title ?? "")}</div>
-      <div><strong>{conversation?.title ?? "Conversation"}</strong><span>{[counterpart?.role, conversation?.import_request ? `${conversation.kind_label} ${conversation.import_request.reference}` : conversation?.kind_label].filter(Boolean).join(" · ")}</span></div>
+      <div><strong>{conversation?.title ?? "Conversation"}</strong><span>{[counterpart?.role, conversation?.import_request ? `${conversation.kind_label} ${conversation.import_request.reference}` : conversation?.trade_request ? `${conversation.kind_label} ${conversation.trade_request.reference}` : conversation?.kind_label].filter(Boolean).join(" · ")}</span></div>
     </div>
     {error && <div className="verification-alert messages-alert" role="alert">{error}</div>}
     <div className="messages" aria-live="polite">
@@ -294,8 +294,9 @@ function BusinessPanel({ conversation, role, go }: { conversation: Conversation;
     if (!request) return;
     if (role === "Importer") go("Documents", { requestId: request.id });
     else if (role === "C&F Agent" && conversation.assignment_id) go("Clearance", { id: conversation.assignment_id });
-    else if (role === "Exporter") go("Shipments", { id: request.id });
+    else if (role === "Exporter") go("Documents", { requestId: request.id, id: request.id });
   };
+  const trade = conversation.trade_request;
   return <aside className="business-panel">
     <div className="company-mark">{initials(conversation.title)}</div>
     <h3>{conversation.title}</h3>
@@ -306,8 +307,14 @@ function BusinessPanel({ conversation, role, go }: { conversation: Conversation;
     {request ? <>
       <strong>{request.reference}</strong>
       <p>{request.title} · {request.port_of_entry}</p>
-      <button className="secondary full" onClick={openRecord}>{role === "Importer" ? "View import request" : role === "C&F Agent" ? "View assignment" : "View shipment"}</button>
+      <button className="secondary full" onClick={openRecord}>{role === "Importer" ? "View import request" : role === "C&F Agent" ? "View assignment" : "View order documents"}</button>
+      {role === "Exporter" && <button className="text-button" onClick={() => go("Shipments", { id: request.id })}>View shipment</button>}
+    </> : trade ? <>
+      <strong>{trade.reference}</strong>
+      <p>Trade request · {trade.status_label}. Negotiate details, quantity, price, payment and delivery here; nothing is confirmed until the importer accepts.</p>
+      <button className="secondary full" onClick={() => go("TradeRequests", { id: trade.id })}>View trade request</button>
     </> : <p>{conversation.kind_label}. Not linked to an import request.</p>}
+    {request && trade && <p>Negotiated as trade request {trade.reference} · the earlier messages are kept above.</p>}
     <hr/>
     <span className="kicker">PARTICIPANTS</span>
     {conversation.participants.map((p) => <p key={p.user_id}>{p.is_me ? "You" : p.company} · {p.role}</p>)}

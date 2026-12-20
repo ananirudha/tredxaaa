@@ -19,7 +19,7 @@ LOCK_KEY = 0x7472_6164_6578  # "tradex"
 async def run_once() -> dict[str, Any] | None:
     """One round. Returns None if another instance holds the lock."""
     from app import db as app_db  # looked up at call time: tests swap SessionLocal
-    from app.services import admin_trade_service
+    from app.services import admin_trade_service, renewal_service
 
     async with app_db.SessionLocal() as session:
         try:
@@ -30,6 +30,7 @@ async def run_once() -> dict[str, Any] | None:
                 await session.rollback()
                 return None
             result = await admin_trade_service.run_periodic_checks(session)
+            result["renewal_reminders"] = await renewal_service.send_reminders(session)
             await app_db._commit(session)
             return result
         except Exception:

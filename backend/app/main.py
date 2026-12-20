@@ -25,9 +25,12 @@ from app.routers import (
     applications,
     assignments,
     auth,
+    exporter,
     health,
     messages,
     notifications,
+    renewals,
+    sharing,
     shipments,
     trade,
     users,
@@ -35,6 +38,7 @@ from app.routers import (
 from app.services.ai.jobs import timeout_stale_jobs
 from app.services.messaging_service import MAX_ATTACHMENT_BYTES
 from app.services.periodic import periodic_checks
+from app.services.product_service import MAX_IMAGE_BYTES
 
 
 @asynccontextmanager
@@ -93,6 +97,9 @@ def create_app() -> FastAPI:
         assignments.router,
         shipments.router,
         messages.router,
+        exporter.router,
+        sharing.router,
+        renewals.router,
     ):
         app.include_router(router, prefix="/api")
 
@@ -122,6 +129,21 @@ def create_app() -> FastAPI:
                 "POST",
                 re.compile(r"/api/conversations/[^/]+/attachments$"),
                 MAX_ATTACHMENT_BYTES + 64 * 1024,
+            ),
+            (
+                "POST",
+                re.compile(r"/api/exporter/documents/upload$"),
+                settings.MAX_TRADE_DOCUMENT_BYTES + 64 * 1024,
+            ),
+            (
+                "POST",
+                re.compile(r"/api/exporter/products/[^/]+/image$"),
+                MAX_IMAGE_BYTES + 64 * 1024,
+            ),
+            (
+                "POST",
+                re.compile(r"/api/renewals/[^/]+/documents$"),
+                settings.MAX_DOCUMENT_BYTES + 64 * 1024,
             ),
         ],
     )

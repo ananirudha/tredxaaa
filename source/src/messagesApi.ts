@@ -2,13 +2,16 @@
 
 import { apiFetch, apiFetchBlob, apiUpload } from "./api";
 
-export type ConversationKind = "DIRECT" | "IMPORT_REQUEST" | "ASSIGNMENT";
+export type ConversationKind = "DIRECT" | "IMPORT_REQUEST" | "ASSIGNMENT" | "TRADE_REQUEST";
 export type Participant = { user_id: string; name: string; company: string; role: string; last_read_at: string | null; is_me: boolean };
 export type Conversation = {
   id: string; kind: ConversationKind; kind_label: string; title: string; counterpart: Participant | null; participants: Participant[];
   unread_count: number; last_message: { preview: string; kind: string; is_mine: boolean; deleted: boolean; created_at: string } | null;
   last_message_at: string | null; import_request: { id: string; reference: string; title: string; status: string; port_of_entry: string } | null;
-  assignment_id: string | null; can_send: boolean; can_reference_documents: boolean; created_at: string;
+  assignment_id: string | null;
+  /** The trade request negotiated here; kept after acceptance, when the conversation moves to the order. */
+  trade_request?: { id: string; reference: string; status: string; status_label: string } | null;
+  can_send: boolean; can_reference_documents: boolean; created_at: string;
 };
 export type Attachment = {
   id: string; kind: "UPLOAD" | "DOCUMENT"; filename: string; content_type: string; size: number;
@@ -23,7 +26,8 @@ export type SharableDocument = { document_id: string; version_id: string; label:
 export type OpenConversation =
   | { kind: "DIRECT"; user_id: string }
   | { kind: "IMPORT_REQUEST"; import_request_id: string }
-  | { kind: "ASSIGNMENT"; assignment_id: string };
+  | { kind: "ASSIGNMENT"; assignment_id: string }
+  | { kind: "TRADE_REQUEST"; trade_request_id: string };
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_MESSAGE_LENGTH = 5000;

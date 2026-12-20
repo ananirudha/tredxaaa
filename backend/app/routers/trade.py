@@ -10,7 +10,7 @@ from app.config import get_settings
 from app.core.deps import Client, DbSession, VerifiedBusiness
 from app.core.rate_limit import enforce
 from app.core.responses import attachment
-from app.models import ImportRequestStatus, TradeDocumentType
+from app.models import IMPORTER_DOCUMENT_TYPES, ImportRequestStatus
 from app.schemas.common import PORT_LABELS, TRADE_DOCUMENT_LABELS
 from app.schemas.trade import (
     AgentPage,
@@ -52,7 +52,7 @@ async def requirements(db: DbSession) -> RequirementsOut:
     engine = trade_service.verification_engine()
     return RequirementsOut(
         required_types=[TRADE_DOCUMENT_LABELS[t] for t in required],
-        all_types=[TRADE_DOCUMENT_LABELS[t] for t in TradeDocumentType],
+        all_types=[TRADE_DOCUMENT_LABELS[t] for t in IMPORTER_DOCUMENT_TYPES],
         ports=list(PORT_LABELS.values()),
         max_file_bytes=get_settings().MAX_TRADE_DOCUMENT_BYTES,
         verification_available=engine is not None,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, applicationsApi, authApi, isOtpRequired, newIdempotencyKey, type Application, type BusinessStep, type DocumentKind, type LegalStep, type PaymentMethod, type PersonalStep, type Role, type VerificationState } from "./api";
 import { useAuth, type RegistrationDraft } from "./auth";
+import { RenewalCenter } from "./exporter/RenewalCenter";
 import { bdMobileError, binError, documentError, emailError, etinError, expiryDateError, pastDateError, personNameError, phoneError, placeError, referenceError, requiredError, websiteError } from "./validation";
 
 export type BusinessRole = "Importer" | "Exporter" | "C&F Agent";
@@ -558,11 +559,9 @@ export function BusinessDashboard() {
   </div>;
 }
 
+/** Annual Renewal: real renewals and re-verification requests from the API. */
 export function RenewalPage() {
-  const [status,setStatus]=useState<"idle"|"processing"|"success">("idle");
-  const [method,setMethod]=useState("bKash");
-  const renew=()=>{setStatus("processing");window.setTimeout(()=>setStatus("success"),700)};
-  return <div className="tx-page"><PageHead eyebrow="ANNUAL AUTHENTICATION" title="Renew business verification" sub="Mock renewal workflow"/><div className="tx-renew-layout"><section className="tx-card"><h3>Current authentication</h3><p className="tx-renew-status">Expires 17 Dec 2026</p><div className="tx-notices"><b>30 days before expiry</b><p>Renewal reminder will appear in notifications.</p><b>7 days before expiry</b><p>Urgent renewal reminder.</p><b>Expiry date</b><p>Status may change to Expired.</p></div></section><aside className="tx-card"><h3>Renewal fee</h3><strong className="tx-fee">৳500 <small>/ year</small></strong><label>Payment method<select value={method} onChange={e=>setMethod(e.target.value)}><option>bKash</option><option>Nagad</option><option>Debit/Credit card</option></select></label>{status==="success"?<div className="tx-renew-success"><b>Renewal successful (simulated)</b><p>Updated expiry date: 17 Dec 2027</p></div>:<button className="tx-primary" onClick={renew} disabled={status==="processing"}>{status==="processing"?"Processing…":"Renew Now"}</button>}</aside></div></div>;
+  return <RenewalCenter/>;
 }
 
 function PageHead({eyebrow,title,sub}:{eyebrow:string,title:string,sub:string}){return <div className="tx-page-head"><span>{eyebrow}</span><h1>{title}</h1><p>{sub}</p></div>}

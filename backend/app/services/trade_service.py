@@ -39,15 +39,19 @@ from app.models import (
     PaymentStatus,
     Role,
     TradeDocument,
-    TradeDocumentType,
     TradeDocumentVersion,
     User,
     VerificationResult,
 )
-from app.models.enums import ACTIVE_ASSIGNMENT_STATUSES
+from app.models.enums import ACTIVE_ASSIGNMENT_STATUSES, IMPORTER_DOCUMENT_TYPES, DocumentParty
 from app.models.trade import import_request_reference_seq
 from app.schemas.application import DISPLAY_TO_PAYMENT_METHOD
-from app.schemas.common import PORT_LABELS, TRADE_DOCUMENT_LABELS, trade_document_type
+from app.schemas.common import (
+    PORT_LABELS,
+    TRADE_DOCUMENT_LABELS,
+    document_category,
+    trade_document_type,
+)
 from app.schemas.trade import (
     AssignmentSummary,
     CorrectionOut,
@@ -143,7 +147,9 @@ async def agent_can_read(db: AsyncSession, user: User, request_id: uuid.UUID) ->
 async def readable_document(
     db: AsyncSession, user: User, document_id: uuid.UUID
 ) -> tuple[TradeDocument, ImportRequest]:
-    """The importer who owns it, or the agent of an accepted/completed assignment."""
+    """The importer who owns it, or the agent of an accepted/completed assignment; an
+    exporter-side document only for the exporter who owns it. Shared documents are read
+    through their share, never here."""
     row = (
         await db.execute(
             select(TradeDocument, ImportRequest)
@@ -154,6 +160,10 @@ async def readable_document(
     if row is None:
         raise _not_found("Document")
     document, request = row
+    if document.party is DocumentParty.EXPORTER:
+        if document.owner_id == user.id:
+            return document, request
+        raise _not_found("Document")
     if request.importer_id == user.id:
         return document, request
     if user.role is Role.CNF_AGENT and await agent_can_read(db, user, request.id):
@@ -188,7 +198,11 @@ async def requests_out(db: AsyncSession, requests: list[ImportRequest]) -> list[
         for rid, n in (
             await db.execute(
                 select(TradeDocument.import_request_id, func.count())
-                .where(TradeDocument.import_request_id.in_(ids), TradeDocument.removed_at.is_(None))
+                .where(
+                    TradeDocument.import_request_id.in_(ids),
+                    TradeDocument.removed_at.is_(None),
+                    TradeDocument.party == DocumentParty.IMPORTER,
+                )
                 .group_by(TradeDocument.import_request_id)
             )
         ).all()
@@ -573,6 +587,7 @@ async def upload_document(
             select(TradeDocument).where(
                 TradeDocument.id == replace_document_id,
                 TradeDocument.import_request_id == request.id,
+                TradeDocument.party == DocumentParty.IMPORTER,
                 TradeDocument.removed_at.is_(None),
             )
         )
@@ -589,7 +604,13 @@ async def upload_document(
         max_bytes=get_settings().MAX_TRADE_DOCUMENT_BYTES,
     )
     if document is None:
-        document = TradeDocument(import_request_id=request.id, document_type=kind)
+        document = TradeDocument(
+            import_request_id=request.id,
+            document_type=kind,
+            party=DocumentParty.IMPORTER,
+            owner_id=user.id,
+            category=document_category(kind),
+        )
         db.add(document)
         await db.flush()
         number = 1
@@ -762,7 +783,10 @@ async def documents_out(
 ) -> list[TradeDocumentOut]:
     """Documents with versions, verification history, corrections and human reviews
     (a fixed number of queries, whatever the number of documents)."""
-    stmt = select(TradeDocument).where(TradeDocument.import_request_id == request.id)
+    stmt = select(TradeDocument).where(
+        TradeDocument.import_request_id == request.id,
+        TradeDocument.party == DocumentParty.IMPORTER,
+    )
     if not include_removed:
         stmt = stmt.where(TradeDocument.removed_at.is_(None))
     documents = list(await db.scalars(stmt.order_by(TradeDocument.created_at)))
@@ -976,6 +1000,7 @@ async def _running_verification(db: AsyncSession, request: ImportRequest) -> boo
         .join(TradeDocument, TradeDocument.current_version_id == DocumentVerification.version_id)
         .where(
             TradeDocument.import_request_id == request.id,
+            TradeDocument.party == DocumentParty.IMPORTER,
             TradeDocument.removed_at.is_(None),
             DocumentVerification.status == VerificationResult.PROCESSING,
         )
@@ -1014,6 +1039,7 @@ async def document_validation(db: AsyncSession, request: ImportRequest) -> Docum
         await db.scalars(
             select(TradeDocument.document_type).where(
                 TradeDocument.import_request_id == request.id,
+                TradeDocument.party == DocumentParty.IMPORTER,
                 TradeDocument.removed_at.is_(None),
                 TradeDocument.current_version_id.is_not(None),
             )
@@ -1023,7 +1049,7 @@ async def document_validation(db: AsyncSession, request: ImportRequest) -> Docum
     return DocumentValidationOut(
         complete=not missing,
         required_types=[TRADE_DOCUMENT_LABELS[t] for t in required],
-        uploaded_types=[TRADE_DOCUMENT_LABELS[t] for t in TradeDocumentType if t in uploaded],
+        uploaded_types=[TRADE_DOCUMENT_LABELS[t] for t in IMPORTER_DOCUMENT_TYPES if t in uploaded],
         missing_types=missing,
         message=None
         if not missing
@@ -1058,6 +1084,7 @@ async def submit_request(
                 select(TradeDocument)
                 .where(
                     TradeDocument.import_request_id == request.id,
+                    TradeDocument.party == DocumentParty.IMPORTER,
                     TradeDocument.removed_at.is_(None),
                     TradeDocument.current_version_id.is_not(None),
                 )

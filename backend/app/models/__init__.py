@@ -1,3 +1,4 @@
+from app.models.activity import TradeActivity
 from app.models.application import (
     ApplicationDocument,
     ApplicationReview,
@@ -7,6 +8,8 @@ from app.models.application import (
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.enums import (
+    IMPORTER_DOCUMENT_TYPES,
+    OPEN_SUBMISSION_STATUSES,
     AccountStatus,
     AiJobKind,
     AiJobStatus,
@@ -19,7 +22,10 @@ from app.models.enums import (
     ComplaintCategory,
     ComplaintStatus,
     ConversationKind,
+    DocumentCategory,
+    DocumentIssuer,
     DocumentKind,
+    DocumentParty,
     DraftKind,
     ExporterLinkStatus,
     HumanReviewStatus,
@@ -30,14 +36,21 @@ from app.models.enums import (
     PaymentPurpose,
     PaymentStatus,
     PortOfEntry,
+    ProductStatus,
     ReviewDecision,
     Role,
+    ShareStatus,
     ShipmentEventSource,
     ShipmentMilestone,
+    SubmissionPurpose,
+    SubmissionStatus,
     TradeDocumentType,
+    TradeRequestStatus,
     VerificationResult,
+    VerificationRunStatus,
     VerificationStatus,
 )
+from app.models.exporter import ExporterProduct, TradeRequest, TradeRequestItem
 from app.models.feedback import CnfReview, Complaint, ComplaintEvent
 from app.models.messaging import (
     Conversation,
@@ -47,6 +60,8 @@ from app.models.messaging import (
 )
 from app.models.notification import AiJob, Notification, NotificationPreference, PlatformSetting
 from app.models.otp import EmailOtp
+from app.models.renewal import BusinessDocumentSubmission
+from app.models.sharing import DocumentDownloadLog, DocumentShare, VerificationRun
 from app.models.shipment import Shipment, ShipmentEvent
 from app.models.token import RefreshToken
 from app.models.trade import (
@@ -67,6 +82,8 @@ from app.models.trade import (
 from app.models.user import User
 
 __all__ = [
+    "IMPORTER_DOCUMENT_TYPES",
+    "OPEN_SUBMISSION_STATUSES",
     "AccountStatus",
     "AiJob",
     "AiJobKind",
@@ -82,6 +99,7 @@ __all__ = [
     "Base",
     "BillOfEntryDraft",
     "BusinessApplication",
+    "BusinessDocumentSubmission",
     "ClearanceDocument",
     "ClearanceDocumentType",
     "ClearanceStage",
@@ -95,12 +113,18 @@ __all__ = [
     "Conversation",
     "ConversationKind",
     "ConversationParticipant",
+    "DocumentCategory",
     "DocumentCorrection",
+    "DocumentDownloadLog",
+    "DocumentIssuer",
     "DocumentKind",
+    "DocumentParty",
+    "DocumentShare",
     "DocumentVerification",
     "DraftKind",
     "EmailOtp",
     "ExporterLinkStatus",
+    "ExporterProduct",
     "HumanReviewRequest",
     "HumanReviewStatus",
     "ImportRequest",
@@ -118,18 +142,28 @@ __all__ = [
     "PaymentStatus",
     "PlatformSetting",
     "PortOfEntry",
+    "ProductStatus",
     "RefreshToken",
     "ReviewDecision",
     "Role",
+    "ShareStatus",
     "Shipment",
     "ShipmentEvent",
     "ShipmentEventSource",
     "ShipmentMilestone",
+    "SubmissionPurpose",
+    "SubmissionStatus",
+    "TradeActivity",
     "TradeDocument",
     "TradeDocumentType",
     "TradeDocumentVersion",
+    "TradeRequest",
+    "TradeRequestItem",
+    "TradeRequestStatus",
     "User",
     "VerificationResult",
+    "VerificationRun",
+    "VerificationRunStatus",
     "VerificationStatus",
     "clearance_status_update_documents",
 ]

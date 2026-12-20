@@ -6,9 +6,13 @@ from email_validator import EmailNotValidError, validate_email
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
 from app.models.enums import (
+    IMPORTER_DOCUMENT_TYPES,
     ClearanceDocumentType,
     ClearanceStage,
     ConversationKind,
+    DocumentCategory,
+    DocumentIssuer,
+    DocumentKind,
     PortOfEntry,
     Role,
     ShipmentEventSource,
@@ -42,6 +46,87 @@ TRADE_DOCUMENT_LABELS: dict[TradeDocumentType, str] = {
     TradeDocumentType.BIN_CERTIFICATE: "BIN Certificate",
     TradeDocumentType.IMPORT_PERMIT: "Import Permit / NOC",
     TradeDocumentType.OTHER: "Other",
+    TradeDocumentType.SALES_CONTRACT: "Sales Contract",
+    TradeDocumentType.LC_AMENDMENT: "LC Amendment",
+    TradeDocumentType.LC_AMENDMENT_ADVICE: "LC Amendment Advice",
+    TradeDocumentType.EXPORT_LC_ADVICE: "Export LC Advice",
+    TradeDocumentType.BILL_NEGOTIATION_ADVICE: "Export Bill Negotiation / Collection Advice",
+    TradeDocumentType.DISCREPANCY_NOTICE: "Discrepancy Notice",
+    TradeDocumentType.PAYMENT_ADVICE: "Payment / Credit Advice",
+    TradeDocumentType.OTHER_TRANSACTION: "Other transaction document",
+    TradeDocumentType.EXP_FORM: "EXP Form",
+    TradeDocumentType.EXP_FORM_BANK_CERTIFIED: "Bank-certified EXP Form",
+    TradeDocumentType.BILL_OF_EXPORT: "Bill of Export / Shipping Bill",
+    TradeDocumentType.AIRWAY_BILL: "Airway Bill (AWB)",
+    TradeDocumentType.INSPECTION_CERTIFICATE: "Inspection / Quality Certificate",
+    TradeDocumentType.PRODUCT_CERTIFICATE: "Product-specific certificate",
+    TradeDocumentType.DESTINATION_CERTIFICATE: "Destination-specific certificate",
+    TradeDocumentType.OTHER_SHIPMENT: "Other shipment document",
+}
+
+# The exporter's Document Center: each order has these two tabs, in this order.
+EXPORTER_DOCUMENT_TYPES: dict[DocumentCategory, tuple[TradeDocumentType, ...]] = {
+    DocumentCategory.TRANSACTION: (
+        TradeDocumentType.PROFORMA_INVOICE,
+        TradeDocumentType.SALES_CONTRACT,
+        TradeDocumentType.COMMERCIAL_INVOICE,
+        TradeDocumentType.PURCHASE_ORDER,
+        TradeDocumentType.LETTER_OF_CREDIT,
+        TradeDocumentType.LC_AMENDMENT,
+        TradeDocumentType.LC_AMENDMENT_ADVICE,
+        TradeDocumentType.EXPORT_LC_ADVICE,
+        TradeDocumentType.BILL_NEGOTIATION_ADVICE,
+        TradeDocumentType.DISCREPANCY_NOTICE,
+        TradeDocumentType.PAYMENT_ADVICE,
+        TradeDocumentType.OTHER_TRANSACTION,
+    ),
+    DocumentCategory.SHIPMENT: (
+        TradeDocumentType.PACKING_LIST,
+        TradeDocumentType.EXP_FORM,
+        TradeDocumentType.EXP_FORM_BANK_CERTIFIED,
+        TradeDocumentType.BILL_OF_EXPORT,
+        TradeDocumentType.CERTIFICATE_OF_ORIGIN,
+        TradeDocumentType.BILL_OF_LADING,
+        TradeDocumentType.AIRWAY_BILL,
+        TradeDocumentType.INSURANCE_CERTIFICATE,
+        TradeDocumentType.INSPECTION_CERTIFICATE,
+        TradeDocumentType.PRODUCT_CERTIFICATE,
+        TradeDocumentType.DESTINATION_CERTIFICATE,
+        TradeDocumentType.OTHER_SHIPMENT,
+    ),
+}
+_TRANSACTION_TYPES = frozenset(EXPORTER_DOCUMENT_TYPES[DocumentCategory.TRANSACTION])
+# Documents the importer or its bank normally issues: the exporter receives them by share
+# and only uploads its own copy (the issuer is then recorded as the counterparty or bank).
+ISSUED_BY_BUYER_SIDE = frozenset(
+    {
+        TradeDocumentType.PURCHASE_ORDER,
+        TradeDocumentType.LETTER_OF_CREDIT,
+        TradeDocumentType.LC_AMENDMENT,
+    }
+)
+
+
+def document_category(kind: TradeDocumentType) -> DocumentCategory:
+    return DocumentCategory.TRANSACTION if kind in _TRANSACTION_TYPES else DocumentCategory.SHIPMENT
+
+
+DOCUMENT_CATEGORY_LABELS: dict[DocumentCategory, str] = {
+    DocumentCategory.TRANSACTION: "Transaction Documents",
+    DocumentCategory.SHIPMENT: "Shipment Documents",
+}
+DOCUMENT_ISSUER_LABELS: dict[DocumentIssuer, str] = {
+    DocumentIssuer.SELF: "Issued by us",
+    DocumentIssuer.COUNTERPARTY: "Issued by the trade partner",
+    DocumentIssuer.BANK: "Issued by a bank",
+    DocumentIssuer.AUTHORITY: "Issued by an authority",
+    DocumentIssuer.OTHER: "Issued by another organization",
+}
+BUSINESS_DOCUMENT_LABELS: dict[DocumentKind, str] = {
+    DocumentKind.LICENCE: "IRC / ERC / C&F licence",
+    DocumentKind.TRADE_LICENCE: "Trade Licence",
+    DocumentKind.ETIN: "TIN Certificate",
+    DocumentKind.BIN: "BIN Certificate",
 }
 CLEARANCE_DOCUMENT_LABELS: dict[ClearanceDocumentType, str] = {
     ClearanceDocumentType.FINAL_BILL_OF_ENTRY: "Final Bill of Entry",
@@ -93,6 +178,7 @@ CONVERSATION_KIND_LABELS: dict[ConversationKind, str] = {
     ConversationKind.DIRECT: "Direct conversation",
     ConversationKind.IMPORT_REQUEST: "Import request",
     ConversationKind.ASSIGNMENT: "C&F assignment",
+    ConversationKind.TRADE_REQUEST: "Trade request",
 }
 
 
@@ -119,7 +205,18 @@ def parse_label[K](value: str, labels: dict[str, K], codes: type[K]) -> K | None
 
 
 def trade_document_type(value: str) -> TradeDocumentType | None:
-    return parse_label(value, _TRADE_DOCUMENT_BY_LABEL, TradeDocumentType)
+    """A type the importer's Document Center offers."""
+    kind = parse_label(value, _TRADE_DOCUMENT_BY_LABEL, TradeDocumentType)
+    return kind if kind in IMPORTER_DOCUMENT_TYPES else None
+
+
+def exporter_document_type(value: str) -> TradeDocumentType | None:
+    kind = parse_label(value, _TRADE_DOCUMENT_BY_LABEL, TradeDocumentType)
+    return (
+        kind
+        if kind is not None and any(kind in types for types in EXPORTER_DOCUMENT_TYPES.values())
+        else None
+    )
 
 
 def clearance_document_type(value: str) -> ClearanceDocumentType | None:

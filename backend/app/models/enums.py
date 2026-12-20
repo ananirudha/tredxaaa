@@ -84,6 +84,7 @@ class PaymentStatus(enum.StrEnum):
 class PaymentPurpose(enum.StrEnum):
     REGISTRATION = "REGISTRATION"
     HUMAN_REVIEW = "HUMAN_REVIEW"
+    RENEWAL = "RENEWAL"
 
 
 class AiJobKind(enum.StrEnum):
@@ -138,6 +139,63 @@ class TradeDocumentType(enum.StrEnum):
     INSURANCE_CERTIFICATE = "INSURANCE_CERTIFICATE"
     BIN_CERTIFICATE = "BIN_CERTIFICATE"
     IMPORT_PERMIT = "IMPORT_PERMIT"
+    OTHER = "OTHER"
+    # Exporter Document Center (transaction documents)
+    SALES_CONTRACT = "SALES_CONTRACT"
+    LC_AMENDMENT = "LC_AMENDMENT"
+    LC_AMENDMENT_ADVICE = "LC_AMENDMENT_ADVICE"
+    EXPORT_LC_ADVICE = "EXPORT_LC_ADVICE"
+    BILL_NEGOTIATION_ADVICE = "BILL_NEGOTIATION_ADVICE"
+    DISCREPANCY_NOTICE = "DISCREPANCY_NOTICE"
+    PAYMENT_ADVICE = "PAYMENT_ADVICE"
+    OTHER_TRANSACTION = "OTHER_TRANSACTION"
+    # Exporter Document Center (shipment documents)
+    EXP_FORM = "EXP_FORM"
+    EXP_FORM_BANK_CERTIFIED = "EXP_FORM_BANK_CERTIFIED"
+    BILL_OF_EXPORT = "BILL_OF_EXPORT"
+    AIRWAY_BILL = "AIRWAY_BILL"
+    INSPECTION_CERTIFICATE = "INSPECTION_CERTIFICATE"
+    PRODUCT_CERTIFICATE = "PRODUCT_CERTIFICATE"
+    DESTINATION_CERTIFICATE = "DESTINATION_CERTIFICATE"
+    OTHER_SHIPMENT = "OTHER_SHIPMENT"
+
+
+# The types the importer's Document Center offers (unchanged by the exporter types above).
+IMPORTER_DOCUMENT_TYPES: tuple[TradeDocumentType, ...] = (
+    TradeDocumentType.PROFORMA_INVOICE,
+    TradeDocumentType.PURCHASE_ORDER,
+    TradeDocumentType.LETTER_OF_CREDIT,
+    TradeDocumentType.COMMERCIAL_INVOICE,
+    TradeDocumentType.PACKING_LIST,
+    TradeDocumentType.BILL_OF_LADING,
+    TradeDocumentType.CERTIFICATE_OF_ORIGIN,
+    TradeDocumentType.INSURANCE_CERTIFICATE,
+    TradeDocumentType.BIN_CERTIFICATE,
+    TradeDocumentType.IMPORT_PERMIT,
+    TradeDocumentType.OTHER,
+)
+
+
+class DocumentParty(enum.StrEnum):
+    """Whose Document Center a trade document belongs to. The other party never sees it
+    unless it is explicitly shared."""
+
+    IMPORTER = "IMPORTER"
+    EXPORTER = "EXPORTER"
+
+
+class DocumentCategory(enum.StrEnum):
+    TRANSACTION = "TRANSACTION"
+    SHIPMENT = "SHIPMENT"
+
+
+class DocumentIssuer(enum.StrEnum):
+    """Who originally issued a document; the uploader is recorded separately."""
+
+    SELF = "SELF"
+    COUNTERPARTY = "COUNTERPARTY"
+    BANK = "BANK"
+    AUTHORITY = "AUTHORITY"
     OTHER = "OTHER"
 
 
@@ -246,6 +304,8 @@ class ConversationKind(enum.StrEnum):
     DIRECT = "DIRECT"
     IMPORT_REQUEST = "IMPORT_REQUEST"
     ASSIGNMENT = "ASSIGNMENT"
+    # Negotiation before an order exists; becomes IMPORT_REQUEST when the request is accepted.
+    TRADE_REQUEST = "TRADE_REQUEST"
 
 
 class MessageKind(enum.StrEnum):
@@ -259,3 +319,53 @@ class MessageKind(enum.StrEnum):
 class AttachmentKind(enum.StrEnum):
     UPLOAD = "UPLOAD"
     DOCUMENT = "DOCUMENT"
+
+
+class ProductStatus(enum.StrEnum):
+    ACTIVE = "ACTIVE"
+    INACTIVE = "INACTIVE"
+    # "Deleted" while trade requests still reference it: hidden, never discoverable.
+    ARCHIVED = "ARCHIVED"
+
+
+class TradeRequestStatus(enum.StrEnum):
+    PENDING = "PENDING"
+    ACCEPTED = "ACCEPTED"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
+
+
+class ShareStatus(enum.StrEnum):
+    SHARED = "SHARED"
+    DOWNLOADED = "DOWNLOADED"
+    REVOKED = "REVOKED"
+
+
+class VerificationRunStatus(enum.StrEnum):
+    PROCESSING = "PROCESSING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+class SubmissionPurpose(enum.StrEnum):
+    RENEWAL = "RENEWAL"
+    REVERIFICATION = "REVERIFICATION"
+
+
+class SubmissionStatus(enum.StrEnum):
+    REQUESTED = "REQUESTED"  # a re-verification asked for by an administrator
+    DRAFT = "DRAFT"
+    SUBMITTED = "SUBMITTED"
+    UNDER_REVIEW = "UNDER_REVIEW"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+OPEN_SUBMISSION_STATUSES = frozenset(
+    {
+        SubmissionStatus.REQUESTED,
+        SubmissionStatus.DRAFT,
+        SubmissionStatus.SUBMITTED,
+        SubmissionStatus.UNDER_REVIEW,
+    }
+)

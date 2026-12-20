@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { DocumentKind } from "../api";
 import { FilePreview } from "../clearanceUi";
 import { adminApi, APPLICATION_LABELS, DOCUMENT_LABELS, STEP_LABELS, type ApplicationDetail, type QueueTab } from "./adminApi";
+import { RenewalQueue } from "./AdminRenewals";
 import { AdminHead, AdminOnly, Drawer, Pager, ReasonDialog, StatusPill, Tabs, errorOf, formatDateTime, formatDay, taka, useAdminLoad } from "./shared";
 
 const TABS: { value: QueueTab; label: string }[] = [
@@ -11,7 +12,17 @@ const TABS: { value: QueueTab; label: string }[] = [
 const PAYMENT_LABELS = { PAID: "Paid", TEST_PAID: "Paid (test)", FAILED: "Payment failed", UNPAID: "Unpaid" };
 
 /** Business verification queue and application review. */
-export function AdminVerification({ initialApplicationId }: { initialApplicationId?: string }) {
+export function AdminVerification({ initialApplicationId, initialSubmissionId }: { initialApplicationId?: string; initialSubmissionId?: string }) {
+  const [view, setView] = useState<"applications" | "renewals">(initialSubmissionId ? "renewals" : "applications");
+  if (view === "renewals") return <>
+    <AdminHead eyebrow="BUSINESS VERIFICATION" title="Renewals & re-verification" sub="Review renewed licences and documents requested again. Approving updates the document's dates on the business record; the original registration is unchanged."/>
+    <Tabs value={view} options={[{ value: "applications", label: "Registrations" }, { value: "renewals", label: "Renewals & re-verification" }]} onChange={setView}/>
+    <RenewalQueue initialSubmissionId={initialSubmissionId}/>
+  </>;
+  return <ApplicationQueue initialApplicationId={initialApplicationId} onRenewals={() => setView("renewals")}/>;
+}
+
+function ApplicationQueue({ initialApplicationId, onRenewals }: { initialApplicationId?: string; onRenewals: () => void }) {
   const [tab, setTab] = useState<QueueTab>("SUBMITTED");
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
@@ -22,6 +33,7 @@ export function AdminVerification({ initialApplicationId }: { initialApplication
   if (forbidden) return <AdminOnly/>;
   return <>
     <AdminHead eyebrow="BUSINESS VERIFICATION" title="Verification queue" sub="Review registrations, compare documents with entered details, then approve, reject or ask for changes."/>
+    <Tabs value="applications" options={[{ value: "applications", label: "Registrations" }, { value: "renewals", label: "Renewals & re-verification" }]} onChange={(value) => { if (value === "renewals") onRenewals(); }}/>
     <div className="admin-toolbar">
       <Tabs value={tab} options={TABS} counts={data?.counts} onChange={(value) => { setTab(value); setPage(1); }}/>
       <div className="admin-filters compact">
