@@ -25,6 +25,7 @@ from app.models import TradeDocumentType as T
 from app.models import VerificationResult
 from app.schemas.common import TRADE_DOCUMENT_LABELS
 from app.services.verification import fields as F
+from app.services.verification import gemini
 from app.services.verification.text import DocumentText, extract_text
 
 ENGINE_NAME = "tradexa-local-1"
@@ -72,6 +73,7 @@ class _Doc:
     notes: list[str] = field(default_factory=list)
     comparisons: int = 0
     comparable: bool = False
+    read_by_ai: bool = False  # Gemini read the file (no PDF text or OCR needed)
 
     @property
     def kind(self) -> T:
@@ -407,20 +409,36 @@ def _rules(docs: list[_Doc], today: date) -> None:
 # ---- the run ---------------------------------------------------------------------------------
 
 
+def _read_with_gemini(item: DocInput) -> tuple[gemini.GeminiRead | None, str | None]:
+    if not gemini.enabled() or item.kind is T.OTHER or item.kind not in F.FIELDS:
+        return None, None
+    try:
+        return gemini.read_document(item.data, item.content_type, item.kind), None
+    except gemini.GeminiError as exc:
+        return None, f"Gemini AI couldn't read this file ({exc}), so the built-in reader was used."
+
+
 def _prepare(item: DocInput) -> _Doc:
-    doc = _Doc(item, extract_text(item.data, item.content_type))
-    doc.notes.extend(doc.text.notes)
+    ai, ai_note = _read_with_gemini(item)
+    if ai is not None:
+        doc = _Doc(item, DocumentText(), read_by_ai=True)
+        doc.notes.append(f"Fields read by Gemini AI ({ai.model}).")
+    else:
+        doc = _Doc(item, extract_text(item.data, item.content_type))
+        if ai_note:
+            doc.notes.append(ai_note)
+        doc.notes.extend(doc.text.notes)
     if item.kind is T.OTHER:
         doc.notes.append("Documents of type Other aren't checked automatically.")
         return doc
-    if not doc.text.readable:
+    if ai is None and not doc.text.readable:
         doc.notes.append(
             "Information couldn't be reliably extracted from this file, so it needs a person "
             "to review it."
         )
         return doc
-    lines = F.to_lines(doc.text.pages)
-    doc.identified = F.identify(lines)
+    lines = F.to_lines(doc.text.pages) if ai is None else []
+    doc.identified = ai.identified if ai is not None else F.identify(lines)
     selected = TRADE_DOCUMENT_LABELS[item.kind]
     if doc.identified is None:
         doc.notes.append(f"The text doesn't clearly identify the document as a {selected}.")
@@ -437,7 +455,7 @@ def _prepare(item: DocInput) -> _Doc:
             page=1,
         )
         return doc  # its fields would be read with the wrong labels
-    doc.fields = F.extract(item.kind, lines)
+    doc.fields = ai.fields if ai is not None else F.extract(item.kind, lines)
     doc.comparable = True
     _, required = F.FIELDS[item.kind]
     for key in sorted(required - doc.fields.keys()):
@@ -458,7 +476,7 @@ def _status(doc: _Doc) -> VerificationResult:
         return VerificationResult.ISSUES_FOUND
     if (
         doc.kind is T.OTHER
-        or not doc.text.readable
+        or not (doc.read_by_ai or doc.text.readable)
         or doc.identified is None
         or any(i["kind"] == "missing" for i in doc.issues)
     ):
