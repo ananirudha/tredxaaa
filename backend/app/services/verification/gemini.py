@@ -158,7 +158,7 @@ def _to_found(kind: T, raw: list[dict[str, Any]]) -> dict[str, F.Found]:
     return found
 
 
-# Models whose free quota ran out, and until when (time.monotonic()) they are skipped.
+# Models that ran out of quota or were overloaded, and until when (monotonic) to skip them.
 _exhausted: dict[str, float] = {}
 EXHAUSTED_SECONDS = 60
 
@@ -190,8 +190,8 @@ def _call(
 def _generate(
     data: bytes, content_type: str, prompt: str, schema: dict[str, Any]
 ) -> tuple[str, str]:
-    """Returns (answer, model used). When a model's quota runs out the next one is tried at
-    once; only the last one waits and retries."""
+    """Returns (answer, model used). When a model is out of quota or overloaded the next one
+    is tried at once; only the last one waits and retries."""
     from google.genai import errors
 
     settings = get_settings()
@@ -211,10 +211,13 @@ def _generate(
                 _exhausted.pop(model, None)
                 return text, model
             except errors.APIError as exc:
-                if exc.code == 429 and not is_last:
+                if exc.code in RETRY_STATUS and not is_last:
+                    # Out of quota or overloaded: don't wait, use the backup model at once.
                     _exhausted[model] = time.monotonic() + EXHAUSTED_SECONDS
-                    log.warning("gemini_switch_model", model=model, to=available[index + 1])
-                    break  # straight to the backup model
+                    log.warning(
+                        "gemini_switch_model", model=model, status=exc.code, to=available[index + 1]
+                    )
+                    break
                 if exc.code in RETRY_STATUS and attempt + 1 < attempts:
                     wait = 5 * 2**attempt  # 5 s, 10 s, 20 s: free-tier limits are per minute
                     log.warning("gemini_retry", model=model, status=exc.code, wait_seconds=wait)

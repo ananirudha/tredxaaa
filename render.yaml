@@ -86,9 +86,9 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-3.8-flash
-      - key: GEMINI_FALLBACK_MODEL  # used while the main model's quota is used up
         value: gemini-3.5-flash-lite
+      - key: GEMINI_FALLBACK_MODEL  # used while the main model is out of quota or overloaded
+        value: gemini-3.1-flash-lite
       - key: PAYMENT_PROVIDER # mock only for now; the API logs a loud warning in production
         value: mock
       - key: MAX_TRADE_DOCUMENT_BYTES
