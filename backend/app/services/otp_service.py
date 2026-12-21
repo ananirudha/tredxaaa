@@ -86,9 +86,10 @@ async def issue(
     )
     await db.flush()
 
-    if settings.is_development:
-        # Development convenience only; never logged in test or production.
-        log.warning("dev_otp_code", purpose=purpose.value, dev_code=code)
+    if settings.is_development or settings.DEMO_LOG_OTP_CODES:
+        # Development convenience, or an explicit demo opt-in (DEMO_LOG_OTP_CODES) where
+        # email can't be delivered. Off by default in test and production.
+        log.warning("dev_otp_code", purpose=purpose.value, email=email, dev_code=code)
 
     email_service.queue(
         db,
