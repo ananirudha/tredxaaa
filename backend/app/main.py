@@ -26,6 +26,7 @@ from app.routers import (
     assignments,
     auth,
     cnf,
+    compliance,
     exporter,
     health,
     human_checks,
@@ -106,6 +107,7 @@ def create_app() -> FastAPI:
         cnf.router,
         human_checks.router,
         integrations.router,
+        compliance.router,
     ):
         app.include_router(router, prefix="/api")
 
