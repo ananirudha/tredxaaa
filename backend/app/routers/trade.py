@@ -37,6 +37,7 @@ from app.schemas.trade import (
 from app.services import assignment_service, feedback_service, settings_service, trade_service
 from app.services.ai import client as ai_client
 from app.services.ai import jobs
+from app.services.verification import gemini
 from app.services.verification.text import ocr_available
 
 router = APIRouter(tags=["trade"])
@@ -57,7 +58,8 @@ async def requirements(db: DbSession) -> RequirementsOut:
         max_file_bytes=get_settings().MAX_TRADE_DOCUMENT_BYTES,
         verification_available=engine is not None,
         verification_engine=engine,
-        ocr_available=engine == "local" and ocr_available(),
+        # Gemini reads scans and photos itself, so they don't need Tesseract when it is on.
+        ocr_available=engine == "local" and (ocr_available() or gemini.enabled()),
         human_review_available=ai_client.endpoint("human_review") is not None,
         # Without an external service, Tradexa's built-in drafter prepares the draft.
         bill_of_entry_available=True,
