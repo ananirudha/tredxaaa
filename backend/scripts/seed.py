@@ -132,24 +132,39 @@ DEMO_BUSINESSES = [
 ]
 
 
-# Company names for extra demo sets (--demo-set N); later sets reuse these with a number.
+# Company names for extra demo sets (--demo-set N). Each listed set has its own names;
+# sets past the list reuse the last one with a number.
 DEMO_SET_COMPANIES = {
-    Role.IMPORTER: "Meghna Trading House",
-    Role.CNF_AGENT: "Bay of Bengal C&F Ltd",
-    Role.EXPORTER: "Shanghai Cotton Exports Co",
+    2: {
+        Role.IMPORTER: "Meghna Trading House",
+        Role.CNF_AGENT: "Bay of Bengal C&F Ltd",
+        Role.EXPORTER: "Shanghai Cotton Exports Co",
+    },
+    3: {
+        Role.IMPORTER: "Jamuna Fabrics Ltd",
+        Role.CNF_AGENT: "Sundarbans Customs Agency",
+        Role.EXPORTER: "Hebei Cotton Trading Co",
+    },
+    4: {
+        Role.IMPORTER: "Rupsha Garments Sourcing",
+        Role.CNF_AGENT: "Benapole Clearing House",
+        Role.EXPORTER: "Qingdao Fibre Exports Ltd",
+    },
 }
 
 
 def _demo_businesses(demo_set: int) -> list[tuple[str, Role, str, str, str | None]]:
     if demo_set <= 1:
         return DEMO_BUSINESSES
-    suffix = "" if demo_set == 2 else f" {demo_set}"
+    last = max(DEMO_SET_COMPANIES)
+    companies = DEMO_SET_COMPANIES.get(demo_set, DEMO_SET_COMPANIES[last])
+    suffix = "" if demo_set in DEMO_SET_COMPANIES else f" {demo_set}"
     return [
         (
             email.replace(".demo@", f".demo{demo_set}@"),
             role,
             name,
-            DEMO_SET_COMPANIES[role] + suffix,
+            companies[role] + suffix,
             station,
         )
         for email, role, name, _company, station in DEMO_BUSINESSES
