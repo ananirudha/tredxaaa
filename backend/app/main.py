@@ -77,7 +77,7 @@ def create_app() -> FastAPI:
     settings = get_settings()  # fails fast if required secrets are missing or short
     configure_logging(settings.LOG_LEVEL)
 
-    docs = not settings.is_production
+    docs = not settings.is_production or settings.ENABLE_API_DOCS
     app = FastAPI(
         title="Tradexa API",
         version=settings.APP_VERSION,

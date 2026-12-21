@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     # Demo escape hatch for hosts that block SMTP (e.g. Render free): also write one-time
     # codes to the server log. Leave off for real users.
     DEMO_LOG_OTP_CODES: bool = False
+    # Serve Swagger UI at /api/docs even in production (off by default).
+    ENABLE_API_DOCS: bool = False
     MAIL_FROM: str = "Tradexa <no-reply@tradexa.local>"
 
     GOOGLE_CLIENT_ID: str = ""
