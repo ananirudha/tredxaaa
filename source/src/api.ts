@@ -176,7 +176,9 @@ async function send(path: string, init: RequestInit): Promise<Response> {
 async function doRefresh(): Promise<TokenResponse | null> {
   const response = await send("/api/auth/refresh", { method: "POST" });
   if (!response.ok) {
-    setSession(null);
+    // Only a rejected refresh token ends the session. A 5xx (e.g. the API waking up or
+    // redeploying) keeps the person signed in so an open form isn't thrown away.
+    if (response.status === 401 || response.status === 403) setSession(null);
     return null;
   }
   const session = await response.json() as TokenResponse;
