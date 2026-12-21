@@ -3,11 +3,13 @@
 Idempotent: existing accounts keep their password unless --reset-passwords is given,
 but their role, status and active flag are put back to the seeded values.
 
-    uv run python -m scripts.seed [--reset-passwords] [--demo]
+    uv run python -m scripts.seed [--reset-passwords] [--demo [--demo-set N]]
 
 --demo (ENV=development only) also creates three verified demo businesses for trying the
 importer <-> C&F agent <-> exporter flow, all with the password in DEMO_PASSWORD:
 importer.demo@example.com, agent.demo@example.com, exporter.demo@example.com.
+--demo-set N (N >= 2) makes a separate, unlinked set instead: importer.demoN@example.com,
+agent.demoN@example.com and exporter.demoN@example.com, with their own company names.
 """
 
 import argparse
@@ -130,7 +132,31 @@ DEMO_BUSINESSES = [
 ]
 
 
-async def seed_demo() -> int:
+# Company names for extra demo sets (--demo-set N); later sets reuse these with a number.
+DEMO_SET_COMPANIES = {
+    Role.IMPORTER: "Meghna Trading House",
+    Role.CNF_AGENT: "Bay of Bengal C&F Ltd",
+    Role.EXPORTER: "Shanghai Cotton Exports Co",
+}
+
+
+def _demo_businesses(demo_set: int) -> list[tuple[str, Role, str, str, str | None]]:
+    if demo_set <= 1:
+        return DEMO_BUSINESSES
+    suffix = "" if demo_set == 2 else f" {demo_set}"
+    return [
+        (
+            email.replace(".demo@", f".demo{demo_set}@"),
+            role,
+            name,
+            DEMO_SET_COMPANIES[role] + suffix,
+            station,
+        )
+        for email, role, name, _company, station in DEMO_BUSINESSES
+    ]
+
+
+async def seed_demo(demo_set: int = 1) -> int:
     """Verified demo businesses with approved applications. Idempotent."""
     from datetime import timedelta
 
@@ -140,8 +166,10 @@ async def seed_demo() -> int:
         print("! --demo only runs with ENV=development; nothing created.")
         return 1
     today = now_utc().date()
+    tag = "" if demo_set <= 1 else str(demo_set)
     async with SessionLocal() as db:
-        for index, (email, role, name, company, station) in enumerate(DEMO_BUSINESSES, start=1):
+        businesses = _demo_businesses(demo_set)
+        for index, (email, role, name, company, station) in enumerate(businesses, start=1):
             user = await db.scalar(select(User).where(User.email == email))
             if user is not None:
                 print(f"= {email} already exists")
@@ -164,14 +192,14 @@ async def seed_demo() -> int:
                     user_id=user.id,
                     account_type=role,
                     status=ApplicationStatus.APPROVED,
-                    reference=f"TRX-DEMO-{index:06d}",
+                    reference=f"TRX-DEMO{tag}-{index:06d}",
                     contact_name=name,
                     contact_email=email,
                     company_name=company,
                     district="Chattogram" if station else "Dhaka",
                     city="Chattogram" if station else "Dhaka",
                     country="Bangladesh",
-                    licence_number=f"DEMO-{index:04d}",
+                    licence_number=f"DEMO{tag}-{index:04d}",
                     licence_expiry_date=today + timedelta(days=365),
                     customs_station=station,
                     submitted_at=now_utc(),
@@ -190,10 +218,10 @@ async def seed_demo() -> int:
     return 0
 
 
-async def _run(reset_passwords: bool, demo: bool) -> int:
+async def _run(reset_passwords: bool, demo: bool, demo_set: int = 1) -> int:
     code = await seed(reset_passwords, dispose=not demo)
     if demo:
-        code = max(code, await seed_demo())
+        code = max(code, await seed_demo(demo_set))
         await engine.dispose()
     return code
 
@@ -202,8 +230,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reset-passwords", action="store_true")
     parser.add_argument("--demo", action="store_true", help="development only: demo businesses")
+    parser.add_argument(
+        "--demo-set", type=int, default=1, help="with --demo: 2, 3, ... make a separate set"
+    )
     args = parser.parse_args()
-    sys.exit(asyncio.run(_run(args.reset_passwords, args.demo)))
+    sys.exit(asyncio.run(_run(args.reset_passwords, args.demo, args.demo_set)))
 
 
 if __name__ == "__main__":
