@@ -140,3 +140,17 @@ def test_both_models_out_of_quota_falls_back(fake_gemini: dict[str, Any]) -> Non
     result = engine.verify([item], {"ci"}, date(2026, 12, 20))["ci"]
     assert any("quota is used up" in n for n in result.notes)
     assert result.extracted["amount"]["value"] == "USD 12,000.00"  # built-in reader
+
+
+def test_an_overloaded_main_model_also_switches_to_the_backup(
+    fake_gemini: dict[str, Any],
+) -> None:
+    main, backup = gemini.models()
+    fake_gemini[f"{main}:application/pdf"] = errors.ServerError(
+        503, {"error": {"code": 503, "message": "overloaded"}}
+    )
+    fake_gemini["application/pdf"] = _answer("Commercial Invoice", {"doc_number": "CI-1"})
+    item = engine.DocInput("ci", F.T.COMMERCIAL_INVOICE, "ci.pdf", INVOICE, "application/pdf")
+    result = engine.verify([item], {"ci"}, date(2026, 12, 20))["ci"]
+    assert f"Fields read by Gemini AI ({backup})." in result.notes
+    assert fake_gemini["calls"] == [main, backup]

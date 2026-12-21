@@ -123,9 +123,9 @@ class Settings(BaseSettings):
     # comparisons and rules stay in Tradexa's own code. Empty key = Gemini is off and the
     # rule-based reader is used. Get a key at https://aistudio.google.com/apikey.
     GEMINI_API_KEY: SecretStr | None = None
-    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     # Used automatically while the main model's free quota is used up. Empty = no backup.
-    GEMINI_FALLBACK_MODEL: str | None = "gemini-3.5-flash-lite"
+    GEMINI_FALLBACK_MODEL: str | None = "gemini-3.1-flash-lite"
     GEMINI_TIMEOUT_SECONDS: float = 90
     # Extra tries after a "too many requests" or "overloaded" answer (free-tier limits).
     GEMINI_MAX_RETRIES: int = 3
