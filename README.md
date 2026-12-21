@@ -80,6 +80,13 @@ Copy `source/.env.example` to `source/.env.local` and set `VITE_GOOGLE_CLIENT_ID
 
 Password recovery is a UI prototype only: it uses the demo code `123456`, does not send email, and does not change a server password. Production password recovery must be implemented by the authentication backend.
 
-##Credits
-We took help from Claude and Copilot for the frontend coding and Figma AI for the frontend design.
-Also, for AI-generated video we used Google Flow.
+## Credits
+
+Tradexa was built with help from these AI tools:
+
+- **Claude Code** (Anthropic): coding help across the frontend and backend.
+- **Claude** (Anthropic) and **GitHub Copilot**: frontend coding.
+- **Gemini** (Google): AI assistance during development.
+- **ChatGPT** (OpenAI): AI assistance during development.
+- **Figma AI**: frontend design.
+- **Google Flow**: AI-generated video.
